@@ -23,6 +23,10 @@ struct Held {
     writes: u64,
     /// Names whose rename the far end refuses, as it does a held file.
     refusing: BTreeSet<String>,
+    /// Whether a listing names its files without their stamps, as a drop
+    /// directory on Unix does, and how many stamps were asked.
+    names_only: bool,
+    stamps_asked: u64,
     /// The time spent in the far end's operations so far.
     spent: Duration,
 }
@@ -100,6 +104,18 @@ impl Memory {
     pub fn refuse_renaming(&self, name: &str) {
         self.held().refusing.insert(name.to_string());
     }
+
+    /// Its listings name files without their stamps from now on, as a drop
+    /// directory's on Unix do (`ClaimSite::stamps_listed`).
+    pub fn name_only(&self) {
+        self.held().names_only = true;
+    }
+
+    /// How many stamps were asked of it, one by one.
+    #[must_use]
+    pub fn stamps_asked(&self) -> u64 {
+        self.held().stamps_asked
+    }
 }
 
 impl ClaimSite for Memory {
@@ -110,8 +126,12 @@ impl ClaimSite for Memory {
         Ok(held
             .files
             .iter()
-            .map(|(name, (_, stamp))| (name.clone(), Some(*stamp)))
+            .map(|(name, (_, stamp))| (name.clone(), (!held.names_only).then_some(*stamp)))
             .collect())
+    }
+
+    fn stamps_listed(&self) -> bool {
+        !self.held().names_only
     }
 
     fn turns(&self) -> Result<Vec<String>> {
@@ -119,7 +139,9 @@ impl ClaimSite for Memory {
     }
 
     fn stamp(&self, name: &str) -> Result<Option<u64>> {
-        Ok(self.held().files.get(name).map(|(_, stamp)| *stamp))
+        let mut held = self.held();
+        held.stamps_asked += 1;
+        Ok(held.files.get(name).map(|(_, stamp)| *stamp))
     }
 
     fn take_turn(&self, turn: &str, claimant: &str) -> Result<bool> {

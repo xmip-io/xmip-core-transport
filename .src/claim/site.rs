@@ -56,6 +56,16 @@ pub trait ClaimSite {
     /// Where the location could not be listed.
     fn listed(&self) -> Result<Vec<Listed<Self::Stamp>>>;
 
+    /// Whether [`ClaimSite::listed`] stamps what it lists. `false` where the
+    /// far end names its files without their stamps, which cost a question
+    /// each ([`ClaimSite::stamp`]): a listing then asks the stamp of what it
+    /// decides on, and of what it never found before, and keeps the stamp it
+    /// found for the rest (ADR-0024, amendment 2026-12-05). Stamped, unless a
+    /// technology says.
+    fn stamps_listed(&self) -> bool {
+        true
+    }
+
     /// Every turn lying at the location, by name — a file or a directory,
     /// as the far end takes one: what a starting node looks through for
     /// the turns it left.

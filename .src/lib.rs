@@ -248,7 +248,7 @@ pub use sending::Sending;
 pub use sharing::{Shared, Sharing};
 pub use taken::Taken;
 pub use turned::{Turned, TurnedAway};
-pub use waiting::{Notice, Waiting};
+pub use waiting::{Heard, Notice, Waiting};
 
 /// What one TCP segment carries over Ethernet: its 1500-byte MTU less the
 /// IP and TCP headers' 40. TCP over IP is the major transport, so the

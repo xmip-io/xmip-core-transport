@@ -243,6 +243,80 @@ mod tests {
     }
 
     #[test]
+    fn an_artifact_heard_finished_is_taken_by_the_first_listing_and_one_heard_begun_waits() {
+        use crate::waiting::Heard;
+        let site = Memory::default();
+        site.drop_file("whole.edi", b"ISA");
+        site.drop_file("written.edi", b"IS");
+        site.drop_file("quiet.edi", b"ISA");
+        let claims = claiming(0);
+        claims.heard(&[
+            Heard::Finished("whole.edi".to_string()),
+            Heard::Finished("written.edi".to_string()),
+            Heard::Begun("written.edi".to_string()),
+        ]);
+        let taken = claims.take(&site, usize::MAX).expect("listed");
+        let dropped: Vec<&str> = taken.iter().map(|one| one.dropped.as_str()).collect();
+        assert_eq!(
+            dropped,
+            ["whole.edi"],
+            "only the one heard finished, at once"
+        );
+
+        // Missed changes: nothing heard before holds, the stability check
+        // decides — here the next listing, finding both unchanged.
+        claims.heard(&[Heard::Finished("written.edi".to_string()), Heard::Missed]);
+        site.drop_file("late.edi", b"ISA");
+        claims.heard(&[Heard::Finished("late.edi".to_string())]);
+        let taken = claims.take(&site, usize::MAX).expect("listed");
+        let mut dropped: Vec<&str> = taken.iter().map(|one| one.dropped.as_str()).collect();
+        dropped.sort_unstable();
+        assert_eq!(dropped, ["late.edi", "quiet.edi", "written.edi"]);
+    }
+
+    #[test]
+    fn a_listing_without_stamps_asks_each_stamp_once_as_needed_and_a_change_still_waits() {
+        let site = Memory::default();
+        site.name_only();
+        for file in 0..10 {
+            site.drop_file(&format!("order-{file}.edi"), b"ISA");
+        }
+        let claims = claiming(0);
+        let mut taken = Vec::new();
+        for _ in 0..6 {
+            let listed = claims.take(&site, 2).expect("listed");
+            taken.extend(listed.into_iter().map(|one| one.dropped));
+        }
+        let all: Vec<String> = (0..10).map(|file| format!("order-{file}.edi")).collect();
+        assert_eq!(taken, all, "each taken once its stamp held, in order");
+        // One stamp each as first found, one as decided on and one under its
+        // turn: never every file at every listing, sixty here.
+        assert_eq!(site.stamps_asked(), 30, "three a file");
+
+        // Changed while it waited past the listing's most: the stamp found
+        // before differs from the one it is decided on, so it waits.
+        let site = Memory::default();
+        site.name_only();
+        site.drop_file("a.edi", b"ISA");
+        site.drop_file("b.edi", b"IS");
+        let claims = claiming(0);
+        assert!(
+            claims.take(&site, 1).expect("listed").is_empty(),
+            "each found once, nothing decided on yet"
+        );
+        site.drop_file("b.edi", b"ISA");
+        let dropped = |taken: Vec<Taken>| -> Vec<String> {
+            taken.into_iter().map(|one| one.dropped).collect()
+        };
+        assert_eq!(dropped(claims.take(&site, 1).expect("listed")), ["a.edi"]);
+        assert!(
+            claims.take(&site, 1).expect("listed").is_empty(),
+            "changed since it was first found"
+        );
+        assert_eq!(dropped(claims.take(&site, 1).expect("listed")), ["b.edi"]);
+    }
+
+    #[test]
     fn a_turn_taken_leaves_the_artifact_and_a_refused_rename_drops_the_turn() {
         let site = Memory::default();
         site.drop_file("order.edi", b"ISA");
