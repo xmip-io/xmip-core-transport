@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::outgoing::Outgoing;
 use crate::sending::Sending;
 use crate::turned::Turned;
-use crate::waiting::{Notice, Waiting};
+use crate::waiting::{Heard, Notice, Waiting};
 
 /// What every protocol implements.
 ///
@@ -101,6 +101,16 @@ pub trait Transport {
     /// nothing tells.
     fn notice(&self) -> Option<Notice> {
         None
+    }
+
+    /// What the far end's change notification said of its artifacts by name
+    /// since the last receive, in the order it said it ([`Heard`]), told
+    /// before the next: a technology that takes an artifact once no writer
+    /// holds it takes one heard finished at the listing that follows, never
+    /// waiting for a second (ADR-0024, amendment 2026-12-05). Nothing,
+    /// unless a technology says.
+    fn heard(&self, heard: &[Heard]) {
+        let _ = heard;
     }
 
     /// Whether this technology sends a body as it reads it, or gathers it

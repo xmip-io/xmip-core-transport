@@ -12,7 +12,8 @@
 //! - `pool.rs`: a thousand exchanges on one key, one session, a millisecond
 //!   each at most;
 //! - `claim.rs`: a starting node's removal of what its sends left costs no
-//!   more than a millisecond beyond the far end's own work.
+//!   more than a millisecond beyond the far end's own work, and a file of a
+//!   burst of 20,000 taken a pool's room at a time what one of 2,000 does.
 
 mod claim;
 mod pool;

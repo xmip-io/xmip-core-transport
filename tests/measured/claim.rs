@@ -1,12 +1,13 @@
-//! A starting node's recovery of what its sends left, measured
-//! (`xmip_core_transport::claim`), over a location of the file family held
-//! in memory that counts its own time (`claim::Memory`).
+//! A starting node's recovery of what its sends left, and a burst taken a
+//! pool's room at a time, measured (`xmip_core_transport::claim`), over a
+//! location of the file family held in memory that counts its own time
+//! (`claim::Memory`).
 
 use std::time::{Duration, Instant};
 
 use xcore::fastest::FIVE;
 use xcore::latency::spread;
-use xmip_core_transport::claim::{Claimant, Memory};
+use xmip_core_transport::claim::{Claimant, Claiming, Memory};
 use xmip_core_transport::node::{NodeLocation, NodeStart};
 
 /// A start of the node at `place`, after every start before it.
@@ -59,5 +60,48 @@ fn the_removal_costs_no_more_than_a_millisecond_beyond_the_far_end() {
     assert!(
         beyond.fastest_of_five <= Duration::from_millis(1),
         "{beyond:?} beyond the far end"
+    );
+}
+
+/// The room a take is given in a burst: a pool's, as a Receive Location's
+/// hands it.
+const ROOM: usize = 64;
+
+/// A burst of `count` files dropped at once and taken by takes of
+/// [`ROOM`] until none is left, the far end telling nothing and the
+/// stability check deciding: what a file costs beyond the far end's own
+/// work, its listings and each claim's steps there.
+fn burst(count: u32) -> Duration {
+    let site = Memory::default();
+    for file in 0..count {
+        site.drop_file(&format!("order-{file:05}.edi"), b"ISA");
+    }
+    let claims = Claiming::new(claimant(0));
+    let (before, started) = (site.spent(), Instant::now());
+    let mut taken = 0;
+    while taken < count as usize {
+        taken += claims.take(&site, ROOM).expect("taken").len();
+    }
+    let all = started.elapsed();
+    all.saturating_sub(site.spent().saturating_sub(before)) / count
+}
+
+/// A file of a burst of 20,000 costs what one of 2,000 does beyond the far
+/// end, the fastest of five each, beside each other in the same rounds
+/// (open problem 329; ADR-0024, amendment 2026-12-06): one listing serves
+/// the takes after it. Until 2026-12-06 each take listed the whole location
+/// again, and a file of 20,000 cost some ten times one of 2,000.
+#[test]
+fn a_file_of_a_burst_of_twenty_thousand_costs_what_one_of_two_thousand_does() {
+    let (mut small, mut large) = (Vec::new(), Vec::new());
+    for _ in 0..FIVE {
+        small.push(burst(2_000));
+        large.push(burst(20_000));
+    }
+    let small = spread("a file of 2,000 beyond the far end", small).fastest_of_five;
+    let large = spread("a file of 20,000 beyond the far end", large).fastest_of_five;
+    assert!(
+        large < small * 3 / 2,
+        "{large:?} a file of 20,000 against {small:?} one of 2,000"
     );
 }
