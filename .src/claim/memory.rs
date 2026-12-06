@@ -23,6 +23,15 @@ struct Held {
     writes: u64,
     /// Names whose rename the far end refuses, as it does a held file.
     refusing: BTreeSet<String>,
+    /// Whether a listing names its files without their stamps, as a drop
+    /// directory on Unix does, and how many stamps were asked.
+    names_only: bool,
+    stamps_asked: u64,
+    /// How many times it was listed.
+    listings: u64,
+    /// Whether it says a writer holds none of its files, as Windows does by
+    /// the open that takes a turn (`ClaimSite::finished`).
+    tells_finished: bool,
     /// The time spent in the far end's operations so far.
     spent: Duration,
 }
@@ -100,18 +109,52 @@ impl Memory {
     pub fn refuse_renaming(&self, name: &str) {
         self.held().refusing.insert(name.to_string());
     }
+
+    /// Its listings name files without their stamps from now on, as a drop
+    /// directory's on Unix do (`ClaimSite::stamps_listed`).
+    pub fn name_only(&self) {
+        self.held().names_only = true;
+    }
+
+    /// How many stamps were asked of it, one by one.
+    #[must_use]
+    pub fn stamps_asked(&self) -> u64 {
+        self.held().stamps_asked
+    }
+
+    /// How many times it was listed.
+    #[must_use]
+    pub fn listings(&self) -> u64 {
+        self.held().listings
+    }
+
+    /// It says from now on that no writer holds a file, as a far end that
+    /// can tell does (`ClaimSite::finished`).
+    pub fn tell_finished(&self) {
+        self.held().tells_finished = true;
+    }
 }
 
 impl ClaimSite for Memory {
     type Stamp = u64;
 
     fn listed(&self) -> Result<Vec<Listed<u64>>> {
-        let held = self.held();
+        let mut held = self.held();
+        held.listings += 1;
         Ok(held
             .files
             .iter()
-            .map(|(name, (_, stamp))| (name.clone(), Some(*stamp)))
+            .map(|(name, (_, stamp))| (name.clone(), (!held.names_only).then_some(*stamp)))
             .collect())
+    }
+
+    fn stamps_listed(&self) -> bool {
+        !self.held().names_only
+    }
+
+    fn finished(&self, name: &str) -> Result<Option<bool>> {
+        let held = self.held();
+        Ok((held.tells_finished && held.files.contains_key(name)).then_some(true))
     }
 
     fn turns(&self) -> Result<Vec<String>> {
@@ -119,7 +162,9 @@ impl ClaimSite for Memory {
     }
 
     fn stamp(&self, name: &str) -> Result<Option<u64>> {
-        Ok(self.held().files.get(name).map(|(_, stamp)| *stamp))
+        let mut held = self.held();
+        held.stamps_asked += 1;
+        Ok(held.files.get(name).map(|(_, stamp)| *stamp))
     }
 
     fn take_turn(&self, turn: &str, claimant: &str) -> Result<bool> {

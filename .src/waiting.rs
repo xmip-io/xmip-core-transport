@@ -24,6 +24,10 @@
 //! before the watch began or a word that was missed. The file transport's
 //! drop directory is one, told by the file system's change notification
 //! (ADR-0024, amendment 2026-10-20); a database's `LISTEN` would be another.
+//! Where the system names what changed, the runtime tells the transport
+//! what it heard of each artifact by name before it lists again
+//! ([`Heard`]), so a file heard closed or renamed in whole is taken by the
+//! listing its word wakes (ADR-0024, amendment 2026-12-05).
 
 /// How a transport's receive meets a far end with nothing for it, and the
 /// reason in words.
@@ -62,6 +66,22 @@ pub enum Notice {
     /// notification tells of a file created in it, renamed into it, written
     /// or removed.
     Directory(std::path::PathBuf),
+}
+
+/// What a far end's change notification said of one of its artifacts, by
+/// name, where the system names what changed — Linux's inotify does; told
+/// to the transport in the order it was said, before the receive that
+/// follows ([`crate::Transport::heard`]; ADR-0024, amendment 2026-12-05).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Heard {
+    /// Written and closed by its writer, or renamed in whole: finished as
+    /// that writer left it.
+    Finished(String),
+    /// Made, or written to: a writer is at it.
+    Begun(String),
+    /// Changes went unheard, the system's queue full: nothing heard before
+    /// holds any more.
+    Missed,
 }
 
 #[cfg(test)]

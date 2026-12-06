@@ -4,13 +4,37 @@
 //! **A file is taken once it is finished, and by one claimant.** Where the
 //! far end tells whether a writer still holds an artifact
 //! ([`ClaimSite::finished`]), a listing takes it the moment none does, and
-//! never while one does; elsewhere only where its stamp is what the listing
-//! before found (ADR-0024 clause 5, the stability check, which the
-//! amendments of 2026-10-13 and 2026-10-20 keep). Either way it is taken
+//! never while one does; where its change notification heard it closed by
+//! its writer or renamed in whole, and nothing begun of it since
+//! ([`Claiming::heard`]), the listing that word wakes takes it; elsewhere
+//! only where its stamp is what a listing before found (ADR-0024 clause 5,
+//! the stability check, which the amendments of 2026-10-13, 2026-10-20 and
+//! 2026-12-05 keep). Either way it is taken
 //! only if its stamp still is what the listing found once its turn is held;
 //! it is then claimed ([`Claimant::claim`]). What the listing did not take
 //! is remembered for the next one, so the memory is never more than the
 //! far end holds.
+//!
+//! **A stamp is asked once a listing, at most, and only as needed**: where
+//! the far end names its files without their stamps
+//! ([`ClaimSite::stamps_listed`]), a listing asks the stamp of each file it
+//! decides on, and of one it never found before and was not heard finished;
+//! one it leaves for the next listing keeps the stamp found before. Until
+//! 2026-12-05 every listing on Linux stamped every file a drop directory
+//! held, and a burst of 2,000 files asked 28.6 stamps a file; now 3.1
+//! (ADR-0024, amendment 2026-12-05).
+//!
+//! **A listing serves the takes after it.** What a listing found and did
+//! not decide on, because the take was full, waits in its order, and the
+//! takes that follow decide on it before the far end is listed again, as
+//! that listing would have had the take had room: each taken where the far
+//! end's word decides — heard finished, or told no writer holds it — or
+//! where the stability check does, against what a listing before it found;
+//! one that listing found first waits for the next listing, two listings
+//! apart as clause 5 says. Until 2026-12-06 every take listed the whole
+//! directory to take a pool's room of it, and a burst of 20,000 files spent
+//! a third of its sampled processor time in the receive (ADR-0024,
+//! amendment 2026-12-06; open problem 329).
 //!
 //! **A file is consumed only on its verdict** ([`Claiming::told`]):
 //! `Accepted` deletes the claimed artifact; `Refused` returns it under its
@@ -25,17 +49,21 @@
 //! one, or at the next listing. Until 2026-10-05 such a file stayed claimed
 //! until its node started again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
-use crate::acknowledgement::Verdict;
-use crate::error::{Result, TransportError};
+use crate::error::Result;
 use crate::refused::Refused;
+use crate::waiting::Heard;
 
-use super::claimant::{Claimant, claim_of, may_arrive};
-use super::site::{ClaimSite, Restore};
+use super::claimant::{Claimant, may_arrive};
+use super::site::ClaimSite;
+use undecided::{Listing, Taking, Undecided};
+
+mod returned;
+mod undecided;
 
 /// An artifact a listing claimed: the name it was dropped with, and the
 /// name it lies under while claimed.
@@ -68,9 +96,13 @@ struct Inner<S> {
     /// Whether what the claimant's node's earlier starts still hold is yet
     /// to be returned, by the first listing that reaches the far end.
     recovering: AtomicBool,
-    /// What the last listing found and did not take: the stability check's
-    /// other half.
-    listed: Mutex<HashMap<String, Option<S>>>,
+    /// What the last listing found and did not take, and what of it no
+    /// take has decided on since.
+    listed: Mutex<Listing<S>>,
+    /// The names the far end's notification heard finished and nothing
+    /// heard begun since ([`Claiming::heard`]): taken as the far end's word
+    /// that no writer holds them, kept no longer than they are listed.
+    heard: Mutex<HashSet<String>>,
     refused: Refused<String, S>,
     held: Mutex<BTreeMap<String, Held>>,
 }
@@ -105,6 +137,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 claimant,
                 recovering: AtomicBool::new(recovering),
                 listed: Mutex::default(),
+                heard: Mutex::default(),
                 refused: Refused::default(),
                 held: Mutex::default(),
             }),
@@ -121,6 +154,27 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     #[must_use]
     pub fn refused(&self) -> &Refused<String, S> {
         &self.inner.refused
+    }
+
+    /// What the far end's change notification said by name, in the order
+    /// it said it: an artifact heard finished — closed by its writer, or
+    /// renamed in whole — is taken by the next listing as one the far end
+    /// says no writer holds ([`ClaimSite::finished`]), until anything is
+    /// heard begun of it, and its stamp still has to hold once its turn is
+    /// held; where changes went unheard, nothing heard before is.
+    pub fn heard(&self, heard: &[Heard]) {
+        let mut finished = self.inner.heard.locked();
+        for each in heard {
+            match each {
+                Heard::Finished(name) => {
+                    finished.insert(name.clone());
+                }
+                Heard::Begun(name) => {
+                    finished.remove(name);
+                }
+                Heard::Missed => finished.clear(),
+            }
+        }
     }
 
     /// At most `most` of the artifacts at `site` that are finished, not
@@ -144,26 +198,109 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
             self.inner.recovering.store(true, Ordering::SeqCst);
         }
         self.settle(site);
+        let mut listing = self.inner.listed.locked();
+        let mut heard = self.inner.heard.locked();
+        let mut taking = Taking {
+            most,
+            taken: Vec::new(),
+            broken: None,
+        };
+        // What the last listing left undecided goes first; the far end is
+        // listed again once none is left that this take could decide on.
+        self.undecided(site, &mut listing, &mut heard, &mut taking);
+        if taking.taken.is_empty() && taking.broken.is_none() && listing.undecided.is_empty() {
+            self.listing(site, &mut listing, &mut heard, &mut taking)?;
+        }
+        match taking.broken {
+            Some(failed) if taking.taken.is_empty() => Err(failed),
+            _ => Ok(taking.taken),
+        }
+    }
+
+    /// The far end listed, and what it holds decided on in its order up to
+    /// the take's room; the rest left undecided for the takes after it.
+    fn listing<P: ClaimSite<Stamp = S> + ?Sized>(
+        &self,
+        site: &P,
+        listing: &mut Listing<S>,
+        heard: &mut HashSet<String>,
+        taking: &mut Taking,
+    ) -> Result<()> {
+        // Where the listing names files without their stamps, each stamp is
+        // asked as it is needed (`ClaimSite::stamps_listed`).
+        let stamped = site.stamps_listed();
         let found: Vec<_> = site
             .listed()?
             .into_iter()
             .filter(|(name, _)| may_arrive(name))
             .collect();
-        let found = self
-            .inner
-            .refused
-            .sift(found, |(name, _)| name, |(_, stamp)| stamp.clone());
-        let mut listed = self.inner.listed.locked();
+        let found = self.inner.refused.sift(
+            found,
+            |(name, _)| name,
+            |(name, stamp)| {
+                if stamped {
+                    stamp.clone()
+                } else {
+                    site.stamp(name).ok().flatten()
+                }
+            },
+        );
+        let listed = &listing.found;
         let mut seen = HashMap::new();
-        let mut taken = Vec::new();
-        let mut broken = None;
+        let mut undecided = VecDeque::new();
+        let Taking {
+            most,
+            taken,
+            broken,
+        } = taking;
         for (name, stamp) in found {
-            // Unchanged since the last listing, and still so once its turn
-            // is held: finished, and the artifact that was found. Past
-            // `most`, found and left for the next listing.
-            let full = taken.len() >= most;
-            if broken.is_some() || full || !finished(site, &name, listed.get(&name) == Some(&stamp))
-            {
+            let full = taken.len() >= *most;
+            if broken.is_some() || full {
+                // Left for the next listing: its stamp as found before, where
+                // one was — the stability check's first half, which a later
+                // stamp equal to it completes however long after — else asked
+                // now, unless it was heard finished. Left because the take
+                // was full, the takes after it decide on it first, knowing
+                // whether a listing before this one found it.
+                let earlier = if stamped {
+                    listed.get(&name) == Some(&stamp)
+                } else {
+                    matches!(listed.get(&name), Some(Some(_)))
+                };
+                let stamp = match listed.get(&name) {
+                    _ if stamped => stamp,
+                    Some(was) => was.clone(),
+                    None if heard.contains(&name) => None,
+                    None => site.stamp(&name).ok().flatten(),
+                };
+                if broken.is_none() {
+                    undecided.push_back(Undecided {
+                        name: name.clone(),
+                        earlier,
+                    });
+                }
+                seen.insert(name, stamp);
+                continue;
+            }
+            let stamp = if stamped {
+                stamp
+            } else {
+                match site.stamp(&name) {
+                    Ok(Some(now)) => Some(now),
+                    // Gone, or no file: nothing to take or remember.
+                    Ok(None) => continue,
+                    Err(_) => {
+                        let was = listed.get(&name).cloned().flatten();
+                        seen.insert(name, was);
+                        continue;
+                    }
+                }
+            };
+            // Unchanged since a listing before, or heard finished, and still
+            // so once its turn is held: finished, and the artifact that was
+            // found. Past `most`, found and left for the next listing.
+            let stable = listed.get(&name) == Some(&stamp) || heard.contains(&name);
+            if !finished(site, &name, stable) {
                 seen.insert(name, stamp);
                 continue;
             }
@@ -178,140 +315,17 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 }
                 Err(failed) => {
                     seen.insert(name, stamp);
-                    broken = Some(failed);
+                    *broken = Some(failed);
                 }
             }
         }
-        *listed = seen;
-        match broken {
-            Some(failed) if taken.is_empty() => Err(failed),
-            _ => Ok(taken),
-        }
-    }
-
-    /// The verdict on the artifact claimed as `claimed`, `None` where it was
-    /// let go without one: deleted on `Accepted`, otherwise returned — and
-    /// remembered as refused on `Refused`. The verdict decides, never a
-    /// Location's setting (ADR-0024, amendment 2026-10-28).
-    ///
-    /// # Errors
-    /// Where the far end refused the delete, or the artifact could not go
-    /// back now: why, and that it is held. Retryable then, since it goes
-    /// back without anyone asking again.
-    pub fn told<P: ClaimSite<Stamp = S> + ?Sized>(
-        &self,
-        site: &P,
-        claimed: &str,
-        verdict: Option<Verdict>,
-    ) -> Result<()> {
-        match verdict {
-            Some(Verdict::Accepted) => {
-                site.delete(claimed)?;
-                // Its dropped name is free now: one waiting for it goes back.
-                self.settle(site);
-                Ok(())
-            }
-            Some(Verdict::Refused(_)) => self.give_back(site, claimed, true),
-            _ => self.give_back(site, claimed, false),
-        }
-    }
-
-    /// The artifact claimed as `claimed` back under its dropped name,
-    /// remembered as refused where `refused` says. Where it cannot go back
-    /// now, it is held with why and tried again as soon as its name may be
-    /// free.
-    ///
-    /// # Errors
-    /// Where it was not a claimed name, or could not go back now.
-    pub fn give_back<P: ClaimSite<Stamp = S> + ?Sized>(
-        &self,
-        site: &P,
-        claimed: &str,
-        refused: bool,
-    ) -> Result<()> {
-        let dropped = claim_of(claimed)
-            .map(|claim| claim.dropped.to_string())
-            .ok_or_else(|| TransportError::permanent(format!("{claimed} is not a claimed name")))?;
-        let why = match site.restore(claimed, &dropped) {
-            Ok(Restore::Back) => {
-                if refused {
-                    self.remember(site, dropped);
-                }
-                return Ok(());
-            }
-            Ok(Restore::Gone) => return Ok(()),
-            Ok(Restore::Kept(why)) => why,
-            Err(failed) => failed.message,
+        // What was heard is kept no longer than it lies here unclaimed.
+        heard.retain(|name| seen.contains_key(name));
+        *listing = Listing {
+            found: seen,
+            undecided,
         };
-        let why = held_because(&why, claimed);
-        self.inner.held.locked().insert(
-            claimed.to_string(),
-            Held {
-                claimed: claimed.to_string(),
-                why: why.clone(),
-                refused,
-            },
-        );
-        Err(TransportError::retryable(why))
-    }
-
-    /// Every held artifact whose dropped name is free returned under it,
-    /// each refused one remembered; every one gone from under its claimed
-    /// name forgotten. Nothing held costs one lock.
-    pub fn settle<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) {
-        let mut held = self.inner.held.locked();
-        held.retain(|claimed, file| {
-            let Some(claim) = claim_of(claimed) else {
-                return false;
-            };
-            match site.restore(claimed, claim.dropped) {
-                Ok(Restore::Back) => {
-                    if file.refused {
-                        self.remember(site, claim.dropped.to_string());
-                    }
-                    false
-                }
-                Ok(Restore::Gone) => false,
-                Ok(Restore::Kept(why)) => {
-                    file.why = held_because(&why, claimed);
-                    true
-                }
-                Err(failed) => {
-                    file.why = held_because(&failed.message, claimed);
-                    true
-                }
-            }
-        });
-    }
-
-    /// What is held now, by claimed name.
-    #[must_use]
-    pub fn held(&self) -> Vec<Held> {
-        self.inner.held.locked().values().cloned().collect()
-    }
-
-    /// Every claim an earlier start of this claimant's node still holds at
-    /// `site` returned, and every turn such a start left removed: the node
-    /// started again, so whatever an earlier start held, nothing holds now;
-    /// what this start holds through another Location is left
-    /// ([`Claimant::recover`]). One whose dropped name a newer artifact has
-    /// taken is held until the name is free.
-    ///
-    /// # Errors
-    /// Where `site` could not be listed.
-    pub fn recover<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) -> Result<()> {
-        for claimed in self.inner.claimant.recover(site)? {
-            // Held where it cannot go back now, and visible as such.
-            let _ = self.give_back(site, &claimed, false);
-        }
         Ok(())
-    }
-
-    /// `dropped` remembered as refused, as it lies now.
-    fn remember<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P, dropped: String) {
-        if let Ok(Some(stamp)) = site.stamp(&dropped) {
-            self.inner.refused.remember(dropped, stamp);
-        }
     }
 }
 
@@ -324,10 +338,4 @@ fn finished<P: ClaimSite + ?Sized>(site: &P, name: &str, stable: bool) -> bool {
         Ok(None) => stable,
         Err(_) => false,
     }
-}
-
-/// Why the claimed artifact `claimed` is held: `why`, and what becomes of
-/// it.
-fn held_because(why: &str, claimed: &str) -> String {
-    format!("{why}; held as {claimed} and returned once its name is free")
 }

@@ -1,8 +1,5 @@
 # Adding a transport
 
-Moved here from the estate root on 2026-09-12 (ADR-0020 clause 3: the document
-lives where its subject lives).
-
 A transport is a technology of this capability: its repository is
 `xmip-core-transport-<name>`, declared under `[xmip.core.transport.<name>]` in
 `architecture.toml`, mounted at `<name>` directly inside this repository
@@ -26,7 +23,10 @@ pub trait Transport {
     fn send_from(&self, target: &str, outgoing: Outgoing<'_>) -> Result<()>;
     fn claims(&self) -> Option<&dyn ResourceClaim> { None }  // exactly-once pickup (ADR-0024)
     // provided: receive() is receive_up_to without a bound, send(target, bytes)
-    // is send_from over bytes held in memory — what a test or a tool asks
+    // is send_from over bytes held in memory — what a test or a tool asks;
+    // turned_away (callers a kept listener refused), listens_over (TCP or
+    // UDP), notice (where a far end tells of a change) and holds_back (a
+    // send the far end sees only once its Message is durable)
 }
 ```
 
@@ -236,7 +236,8 @@ declaration = []
 `test/Declaration.Test.ps1` refuses a technology without the feature, one
 whose declaration compiles more than its capability and other
 declarations, and a transport the gathering crate leaves out. The README
-says so in a section of its own, "The declaration".
+names the schemes and lists every setting in its section "The declaration"
+(*The README*, below).
 
 ## Reaching a node
 
@@ -297,8 +298,8 @@ device on a simulated bus, a radio's server, a pipe — `held::Held` with an
 address and the one take. A protocol whose two ends meet in process keeps
 its sessions in `standing::Standing`. `loopback::both_ends` and
 `loopback::poke` are the two-thread dance and the bounded poke for a far
-end that delivers onward, and `ceiling::within` is the one refusal of a
-payload over the ceiling. What stays in the technology is its protocol: what
+end that delivers onward, and `net::ceiling::within`, in
+`xmip-core-library-net`, is the one refusal of a payload over the ceiling. What stays in the technology is its protocol: what
 the far end does with the exchange once it has it (ADR-0051, amendment
 2026-09-24).
 
@@ -310,3 +311,23 @@ thread. A datagram far end is `bound::Bound`, which says so, and is left to
 its own timeout. The default `unblock` pokes a TCP listener; override it only
 where a far end is released some other way — a path to connect to, a frame
 that ends a transfer.
+
+## The README
+
+A transport's README is read by a developer using or changing it. True to
+its code, it says:
+
+- what one Stream is, what a Receive Location receives and what a Send
+  Location sends;
+- how each verdict acknowledges an arrival, and where a send carries its
+  deduplication key;
+- under `## Security`, what protects its wire on each side, what a Location
+  presents, and what its standard defines that it does not speak yet,
+  agreeing with open problem 278's table;
+- under `## The declaration`, its schemes and a table of every setting: its
+  side, its default and what it sets;
+- under `## Not built yet`, what its own account says is missing.
+
+What the capability does for every technology is said here and in the
+capability's README; a transport's README links them rather than repeat
+them.
