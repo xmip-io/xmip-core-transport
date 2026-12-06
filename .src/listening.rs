@@ -3,7 +3,7 @@
 //!
 //! Thirty-three technologies each declared this struct, its address and
 //! the `far_end` that boxes it before 2026-09-14, and eighteen more still
-//! wrote their own until 2026-09-24 — a `Serving` over a cloud session, a
+//! wrote their own until 2026-09-24 — a `Serving` over a vendor's session, a
 //! `Collecting` maildrop, an SSH `Inbox` — and what two technologies both
 //! need is shared through the capability (ADR-0044). What differs between
 //! them is what happens once the connection is accepted — a session served
