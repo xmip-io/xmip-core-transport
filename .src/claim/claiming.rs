@@ -24,6 +24,18 @@
 //! held, and a burst of 2,000 files asked 28.6 stamps a file; now 3.1
 //! (ADR-0024, amendment 2026-12-05).
 //!
+//! **A listing serves the takes after it.** What a listing found and did
+//! not decide on, because the take was full, waits in its order, and the
+//! takes that follow decide on it before the far end is listed again, as
+//! that listing would have had the take had room: each taken where the far
+//! end's word decides — heard finished, or told no writer holds it — or
+//! where the stability check does, against what a listing before it found;
+//! one that listing found first waits for the next listing, two listings
+//! apart as clause 5 says. Until 2026-12-06 every take listed the whole
+//! directory to take a pool's room of it, and a burst of 20,000 files spent
+//! a third of its sampled processor time in the receive (ADR-0024,
+//! amendment 2026-12-06; open problem 329).
+//!
 //! **A file is consumed only on its verdict** ([`Claiming::told`]):
 //! `Accepted` deletes the claimed artifact; `Refused` returns it under its
 //! dropped name and remembers it as refused (`transport::Refused`), so it is
@@ -37,7 +49,7 @@
 //! one, or at the next listing. Until 2026-10-05 such a file stayed claimed
 //! until its node started again.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
@@ -48,8 +60,10 @@ use crate::waiting::Heard;
 
 use super::claimant::{Claimant, may_arrive};
 use super::site::ClaimSite;
+use undecided::{Listing, Taking, Undecided};
 
 mod returned;
+mod undecided;
 
 /// An artifact a listing claimed: the name it was dropped with, and the
 /// name it lies under while claimed.
@@ -82,9 +96,9 @@ struct Inner<S> {
     /// Whether what the claimant's node's earlier starts still hold is yet
     /// to be returned, by the first listing that reaches the far end.
     recovering: AtomicBool,
-    /// What the last listing found and did not take: the stability check's
-    /// other half.
-    listed: Mutex<HashMap<String, Option<S>>>,
+    /// What the last listing found and did not take, and what of it no
+    /// take has decided on since.
+    listed: Mutex<Listing<S>>,
     /// The names the far end's notification heard finished and nothing
     /// heard begun since ([`Claiming::heard`]): taken as the far end's word
     /// that no writer holds them, kept no longer than they are listed.
@@ -184,6 +198,34 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
             self.inner.recovering.store(true, Ordering::SeqCst);
         }
         self.settle(site);
+        let mut listing = self.inner.listed.locked();
+        let mut heard = self.inner.heard.locked();
+        let mut taking = Taking {
+            most,
+            taken: Vec::new(),
+            broken: None,
+        };
+        // What the last listing left undecided goes first; the far end is
+        // listed again once none is left that this take could decide on.
+        self.undecided(site, &mut listing, &mut heard, &mut taking);
+        if taking.taken.is_empty() && taking.broken.is_none() && listing.undecided.is_empty() {
+            self.listing(site, &mut listing, &mut heard, &mut taking)?;
+        }
+        match taking.broken {
+            Some(failed) if taking.taken.is_empty() => Err(failed),
+            _ => Ok(taking.taken),
+        }
+    }
+
+    /// The far end listed, and what it holds decided on in its order up to
+    /// the take's room; the rest left undecided for the takes after it.
+    fn listing<P: ClaimSite<Stamp = S> + ?Sized>(
+        &self,
+        site: &P,
+        listing: &mut Listing<S>,
+        heard: &mut HashSet<String>,
+        taking: &mut Taking,
+    ) -> Result<()> {
         // Where the listing names files without their stamps, each stamp is
         // asked as it is needed (`ClaimSite::stamps_listed`).
         let stamped = site.stamps_listed();
@@ -203,24 +245,40 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 }
             },
         );
-        let mut listed = self.inner.listed.locked();
-        let mut heard = self.inner.heard.locked();
+        let listed = &listing.found;
         let mut seen = HashMap::new();
-        let mut taken = Vec::new();
-        let mut broken = None;
+        let mut undecided = VecDeque::new();
+        let Taking {
+            most,
+            taken,
+            broken,
+        } = taking;
         for (name, stamp) in found {
-            let full = taken.len() >= most;
+            let full = taken.len() >= *most;
             if broken.is_some() || full {
                 // Left for the next listing: its stamp as found before, where
                 // one was — the stability check's first half, which a later
                 // stamp equal to it completes however long after — else asked
-                // now, unless it was heard finished.
+                // now, unless it was heard finished. Left because the take
+                // was full, the takes after it decide on it first, knowing
+                // whether a listing before this one found it.
+                let earlier = if stamped {
+                    listed.get(&name) == Some(&stamp)
+                } else {
+                    matches!(listed.get(&name), Some(Some(_)))
+                };
                 let stamp = match listed.get(&name) {
                     _ if stamped => stamp,
                     Some(was) => was.clone(),
                     None if heard.contains(&name) => None,
                     None => site.stamp(&name).ok().flatten(),
                 };
+                if broken.is_none() {
+                    undecided.push_back(Undecided {
+                        name: name.clone(),
+                        earlier,
+                    });
+                }
                 seen.insert(name, stamp);
                 continue;
             }
@@ -257,17 +315,17 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 }
                 Err(failed) => {
                     seen.insert(name, stamp);
-                    broken = Some(failed);
+                    *broken = Some(failed);
                 }
             }
         }
         // What was heard is kept no longer than it lies here unclaimed.
         heard.retain(|name| seen.contains_key(name));
-        *listed = seen;
-        match broken {
-            Some(failed) if taken.is_empty() => Err(failed),
-            _ => Ok(taken),
-        }
+        *listing = Listing {
+            found: seen,
+            undecided,
+        };
+        Ok(())
     }
 }
 

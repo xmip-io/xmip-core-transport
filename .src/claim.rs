@@ -316,6 +316,119 @@ mod tests {
         assert_eq!(dropped(claims.take(&site, 1).expect("listed")), ["b.edi"]);
     }
 
+    /// Each take of ten until `names` are all taken, what each took.
+    fn taken_by_tens(claims: &Claiming<u64>, site: &Memory, names: &[String]) -> Vec<String> {
+        let mut taken = Vec::new();
+        while taken.len() < names.len() {
+            let took = claims.take(site, 10).expect("taken");
+            assert_eq!(took.len(), 10, "each take its room");
+            taken.extend(took.into_iter().map(|one| one.dropped));
+        }
+        taken
+    }
+
+    #[test]
+    fn one_listing_serves_the_takes_after_it_where_the_far_end_s_word_decides() {
+        use crate::waiting::Heard;
+        let names: Vec<String> = (0..100)
+            .map(|file| format!("order-{file:03}.edi"))
+            .collect();
+        // Heard finished, as Linux hears a burst: one listing, and two
+        // stamps a file, as decided on and under its turn.
+        let site = Memory::default();
+        site.name_only();
+        for name in &names {
+            site.drop_file(name, b"ISA");
+        }
+        let claims = claiming(0);
+        claims.heard(
+            &names
+                .iter()
+                .cloned()
+                .map(Heard::Finished)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(taken_by_tens(&claims, &site, &names), names, "in order");
+        assert_eq!((site.listings(), site.stamps_asked()), (1, 200));
+
+        // A far end that tells no writer holds them: their stamps as
+        // listed, one a file under its turn.
+        let site = Memory::default();
+        site.tell_finished();
+        for name in &names {
+            site.drop_file(name, b"ISA");
+        }
+        let claims = claiming(0);
+        assert_eq!(taken_by_tens(&claims, &site, &names), names, "in order");
+        assert_eq!((site.listings(), site.stamps_asked()), (1, 100));
+
+        // One dropped while what a listing left waits is taken by the
+        // listing after them.
+        for name in &names {
+            site.drop_file(name, b"ISA");
+        }
+        let claims = claiming(1);
+        assert_eq!(claims.take(&site, 50).expect("taken").len(), 50);
+        site.drop_file("late.edi", b"ISA");
+        let rest = claims.take(&site, 100).expect("taken");
+        assert_eq!(rest.len(), 50, "the fifty left, the far end not listed");
+        assert!(rest.iter().all(|one| one.dropped != "late.edi"));
+        let last = claims.take(&site, 100).expect("taken");
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].dropped, "late.edi", "listed after them");
+        assert_eq!(site.listings(), 3);
+    }
+
+    #[test]
+    fn one_listing_serves_the_takes_after_it_where_the_stability_check_decides() {
+        let names: Vec<String> = (0..100)
+            .map(|file| format!("order-{file:03}.edi"))
+            .collect();
+        // Two listings, the second finding each unchanged: what it left is
+        // taken on its stamps, a stamp a file under its turn; where the far
+        // end names no stamps, each asked by the first listing, and asked
+        // now against it as decided on and under its turn.
+        for (names_only, stamps) in [(false, 100), (true, 300)] {
+            let site = Memory::default();
+            if names_only {
+                site.name_only();
+            }
+            for name in &names {
+                site.drop_file(name, b"ISA");
+            }
+            let claims = claiming(0);
+            let first = claims.take(&site, 10).expect("listed");
+            assert!(first.is_empty(), "each found once");
+            assert_eq!(taken_by_tens(&claims, &site, &names), names, "in order");
+            assert_eq!((site.listings(), site.stamps_asked()), (2, stamps));
+        }
+
+        // One written again while it waits is not taken on what was found:
+        // the next listing finds it anew, and the one after takes it.
+        for names_only in [false, true] {
+            let site = Memory::default();
+            if names_only {
+                site.name_only();
+            }
+            for name in &names {
+                site.drop_file(name, b"ISA");
+            }
+            let claims = claiming(1);
+            let first = claims.take(&site, 50).expect("listed");
+            assert!(first.is_empty(), "each found once");
+            assert_eq!(claims.take(&site, 50).expect("unchanged").len(), 50);
+            site.drop_file("order-099.edi", b"ISA*");
+            let rest = claims.take(&site, 100).expect("taken");
+            assert_eq!(rest.len(), 49, "the rest, the far end not listed");
+            assert!(rest.iter().all(|one| one.dropped != "order-099.edi"));
+            let after = claims.take(&site, 100).expect("listed");
+            assert!(after.is_empty(), "changed since it was found");
+            let last = claims.take(&site, 100).expect("listed");
+            assert_eq!(last.len(), 1, "unchanged since");
+            assert_eq!(site.listings(), 4);
+        }
+    }
+
     #[test]
     fn a_turn_taken_leaves_the_artifact_and_a_refused_rename_drops_the_turn() {
         let site = Memory::default();
