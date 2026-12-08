@@ -1,8 +1,7 @@
 //! One holder of a collidable artifact at a time — claimed at the endpoint.
 //!
-//! ADR-0024. This replaced ADR-0017's exclusiveness lease, which lived
-//! inside Xmip and could never say where a cluster-wide one would live.
-//! Exclusiveness itself is Xmip's correlation sets (the owner, 2026-10-27;
+//! ADR-0024: the claim is taken where the artifact lives, never by a lease
+//! inside Xmip. Exclusiveness itself is Xmip's correlation sets (the owner, 2026-10-27;
 //! ADR-0024 and ADR-0066, amendments 2026-10-27): this claim is its part at
 //! the endpoint, one holder of an artifact at a time.
 //!
@@ -57,9 +56,7 @@ pub use unfinished::{Placing, SENDING, Unfinished, is_unfinished, sender_of};
 ///
 /// **Not `xcore::ArtifactId`**, and the near-collision is worth the
 /// sentence: an Xmip Artifact is a *configured object* — a Receive Location, a
-/// Send Port — and this is a thing sitting at the far end of one. ADR-0017
-/// spelled it `ArtifactId`, one letter from the other, which is how the two
-/// would have been confused in a signature at some point.
+/// Send Port — and this is a thing sitting at the far end of one.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Artifact(String);
 
