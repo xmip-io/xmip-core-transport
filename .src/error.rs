@@ -18,8 +18,23 @@ pub type Result<T> = std::result::Result<T, TransportError>;
 
 /// Classify an I/O failure.
 ///
-/// A blip is retryable; a missing file or a refused permission is not. Getting
-/// this wrong is how a platform either gives up too early or retries forever.
+/// A blip is retryable, and so is a refused permission; a missing file is
+/// not. Getting this wrong is how a platform either gives up too early or
+/// retries forever.
+///
+/// A refused permission was permanent until 2026-12-08, and a Send Port
+/// that met one gave up at its first try whatever retry it declared. It is
+/// tried again within the Port's own bounded attempts, as the send ports of
+/// the integration platforms Xmip replaces retry every send failure: one
+/// that lasts costs those attempts and ends Failed, where an operator's
+/// Retry acts on it. On Windows the same refusal, `ERROR_ACCESS_DENIED`, also says a
+/// file is pending delete or a folder is held a moment by a scanner, which
+/// pass; and a write the operating system refuses is how a run as local
+/// processes meets a firewall, the System Tests' strike on a Send Port's
+/// folder (ADR-0028, amendment 2026-12-08). No receive asks again at once
+/// for it: a listener is bound as its Location opens, where a refusal
+/// refuses the node's start (`crate::kept`), a refused accept is that one
+/// caller's, and a polled receive that may mend backs off.
 ///
 /// A [`TransportError`] an `io::Error` carries — a body's fetch failed, and
 /// its reader handed the failure on as `std::io::Read` must — is judged
@@ -36,7 +51,9 @@ pub fn classify(context: &str, error: &io::Error) -> TransportError {
     }
     TransportError {
         message: format!("{context}: {}", said(error)),
-        retryable: passes(error.kind()) || exhausted(error),
+        retryable: passes(error.kind())
+            || error.kind() == io::ErrorKind::PermissionDenied
+            || exhausted(error),
     }
 }
 
@@ -135,8 +152,11 @@ impl From<asn1::Asn1Error> for TransportError {
 }
 
 /// A network primitive's failure: a connection's judged by its kind as
-/// [`classify`] judges one, anything else — an answer that is not HTTP, a
-/// URL that is not one — permanent.
+/// [`classify`] judges one, a refused permission aside, anything else — an
+/// answer that is not HTTP, a URL that is not one — permanent. A connect a
+/// local firewall rule refuses (`EPERM`, `EACCES`) stays permanent: a
+/// broker's receive connects as it waits, and one that may mend is asked
+/// again at once (`crate::Waiting::Waits`).
 impl From<net::NetError> for TransportError {
     fn from(error: net::NetError) -> Self {
         Self {
@@ -201,6 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_permission_is_retryable_and_a_missing_file_is_not() {
+        // Permanent until 2026-12-08: a Send Port whose folder refused its
+        // write gave up at its first try, whatever retry it declared.
+        let refused = classify(
+            "writing the sent file",
+            &io_error(io::ErrorKind::PermissionDenied),
+        );
+        assert!(refused.retryable, "{refused}");
+        let missing = classify("writing the sent file", &io_error(io::ErrorKind::NotFound));
+        assert!(!missing.retryable, "{missing}");
+        // As the operating system says it: EACCES, and Windows' access denied.
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(classify("creating", &denied).retryable);
+        // A network primitive's refused permission is a connect, which a
+        // waiting receive would ask again at once: it stays permanent.
+        let connect = net::NetError::from_io("connecting", &denied);
+        assert!(!TransportError::from(connect).retryable);
+    }
+
+    #[test]
     fn a_refused_connection_is_retryable() {
         assert!(classify("connecting", &io_error(io::ErrorKind::ConnectionRefused)).retryable);
     }
@@ -239,7 +279,7 @@ mod tests {
             let met = io::Error::from_raw_os_error(errno.raw_os_error());
             assert!(classify("accepting a connection", &met).retryable, "{met}");
         }
-        let other = io::Error::from_raw_os_error(Errno::ACCESS.raw_os_error());
+        let other = io::Error::from_raw_os_error(Errno::INVAL.raw_os_error());
         assert!(!classify("binding", &other).retryable, "{other}");
     }
 
