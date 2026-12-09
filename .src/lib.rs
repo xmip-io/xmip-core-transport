@@ -88,7 +88,7 @@
 //! the far ends          what a technology's loopback stands up (ADR-0051)
 //!   listening.rs        a bound TCP listener waiting for its one connection, or
 //!                       serving request after request until one carries it
-//!   bound.rs           a bound UDP socket waiting for its one exchange
+//!   bound.rs            a bound UDP socket waiting for its one exchange
 //!   held.rs             a far end in this process: a bus device, a radio's server, a pipe
 //!   standing.rs         in-process sessions stood up by address until taken
 //!   concurrent.rs       a bound TCP listener serving every client it accepts at
