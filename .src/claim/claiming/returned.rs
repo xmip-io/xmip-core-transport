@@ -126,7 +126,11 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     /// Where `site` could not be listed.
     pub fn recover<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) -> Result<()> {
         for claimed in self.inner.claimant.recover(site)? {
-            // Held where it cannot go back now, and visible as such.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "one that cannot go back now is held with why, visible as such \
+                          (`Claiming::held`), and goes back once its name is free"
+            )]
             let _ = self.give_back(site, &claimed, false);
         }
         Ok(())

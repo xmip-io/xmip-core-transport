@@ -12,6 +12,7 @@ use super::{Claiming, Taken};
 /// What the last listing found and did not take — each name's stamp as
 /// found, the stability check's other half — and the names of it no take
 /// has decided on since, in the order it found them.
+#[derive(Debug)]
 pub(super) struct Listing<S> {
     pub(super) found: HashMap<String, Option<S>>,
     pub(super) undecided: VecDeque<Undecided>,
@@ -27,6 +28,7 @@ impl<S> Default for Listing<S> {
 }
 
 /// A name a listing left undecided because the take was full.
+#[derive(Debug)]
 pub(super) struct Undecided {
     pub(super) name: String,
     /// Whether a listing before the one that left it found it: where the

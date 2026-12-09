@@ -20,6 +20,7 @@
 //! module says one. A far end handed nothing to check a login by refuses
 //! every login.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,6 +94,7 @@ pub fn admitted(admit: Option<&Arc<dyn Admit>>) -> Result<Admitted> {
 
 /// The plugins a client logs in with: the plugin forms of the first
 /// identity a Location presents in any, each answered by its presenter.
+#[derive(Debug)]
 pub struct Plugins<'a> {
     presented: &'a Presented,
     forms: Vec<Form>,
@@ -168,6 +170,15 @@ impl Answering for Stepping {
 #[derive(Clone)]
 pub struct Admitted(pub Arc<dyn Admit>);
 
+impl fmt::Debug for Admitted {
+    /// The mechanisms it checks by: an `Admit` shows nothing else.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Admitted")
+            .field(&self.0.mechanisms())
+            .finish()
+    }
+}
+
 impl Verification for Admitted {
     fn plugins(&self) -> Vec<String> {
         self.0.mechanisms()
@@ -213,6 +224,16 @@ impl Checking for Checks {
 pub struct StandInAdmit {
     user: String,
     secret: String,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl fmt::Debug for StandInAdmit {
+    /// The user it admits, never its secret.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StandInAdmit")
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

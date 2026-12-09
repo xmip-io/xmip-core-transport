@@ -37,13 +37,14 @@
 //! of the recovery is open).
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
 use crate::arrived::Arrived;
 use crate::body::fetched;
-use crate::claim::{Artifact, Claimant, Claimed, claim_of, is_turn, may_arrive, turn_of};
+use crate::claim::{
+    Artifact, Claimant, Claimed, Recovering, claim_of, is_turn, may_arrive, turn_of,
+};
 use crate::error::{Result, TransportError};
 use crate::refused::Refused;
 
@@ -52,34 +53,28 @@ use super::{AsListed, CHANGED, Object, Store};
 
 /// One Location's claims over an object store. Cloned, it is the same
 /// memory: a transport and the acknowledgements it hands out share it.
+#[derive(Clone, Debug)]
 pub struct Claims {
     inner: Arc<Inner>,
 }
 
+#[derive(Debug)]
 struct Inner {
     claimant: Claimant,
     /// Whether what the claimant's node's earlier starts still hold is yet
     /// to be let go, by the first listing that reaches the store.
-    recovering: AtomicBool,
+    recovering: Recovering,
     refused: Refused<String, String>,
     /// The claims whose deletes the store did not answer: each claim's
     /// name, and the stamp it was written with.
     unreleased: Mutex<BTreeMap<String, String>>,
 }
 
-impl Clone for Claims {
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-        }
-    }
-}
-
 impl Claims {
     /// Claims made as `claimant`, nothing remembered yet.
     #[must_use]
     pub fn new(claimant: Claimant) -> Self {
-        Self::built(claimant, false)
+        Self::built(claimant, Recovering::done())
     }
 
     /// Claims made as `claimant`, a node starting: what its node's earlier
@@ -87,14 +82,14 @@ impl Claims {
     /// store, so a store out of reach as the node starts does not stop it.
     #[must_use]
     pub fn recovering(claimant: Claimant) -> Self {
-        Self::built(claimant, true)
+        Self::built(claimant, Recovering::due())
     }
 
-    fn built(claimant: Claimant, recovering: bool) -> Self {
+    fn built(claimant: Claimant, recovering: Recovering) -> Self {
         Self {
             inner: Arc::new(Inner {
                 claimant,
-                recovering: AtomicBool::new(recovering),
+                recovering,
                 refused: Refused::default(),
                 unreleased: Mutex::default(),
             }),
@@ -126,12 +121,11 @@ impl Claims {
     pub fn listed(&self, store: &Arc<dyn Store>, most: usize) -> Result<Vec<Arrived>> {
         let objects = store.list()?;
         let mut freed = self.settle(&**store);
-        if self.inner.recovering.swap(false, Ordering::SeqCst) {
-            match self.recover(&**store, &objects) {
-                Ok(returned) => freed.extend(returned),
-                Err(_) => self.inner.recovering.store(true, Ordering::SeqCst),
-            }
-        }
+        let returned = self
+            .inner
+            .recovering
+            .made(|| self.recover(&**store, &objects));
+        freed.extend(returned.unwrap_or_default());
         let held: HashSet<&str> = objects
             .iter()
             .map(|(name, _)| name.as_str())
@@ -190,8 +184,10 @@ impl Claims {
         match store.delete(claim, stamp) {
             Ok(AsListed::Held(()) | AsListed::Changed) => Ok(()),
             Err(failed) => {
-                let kept = (claim.to_string(), stamp.to_string());
-                self.inner.unreleased.locked().insert(kept.0, kept.1);
+                self.inner
+                    .unreleased
+                    .locked()
+                    .insert(claim.to_string(), stamp.to_string());
                 Err(TransportError::retryable(format!(
                     "{}; the claim {claim} is let go at the next listing",
                     failed.message

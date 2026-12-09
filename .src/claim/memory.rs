@@ -14,7 +14,7 @@ use crate::error::Result;
 
 use super::site::{ClaimSite, Listed, Restore};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Held {
     /// Each file: its bytes, and the write that last stamped it.
     files: BTreeMap<String, (Vec<u8>, u64)>,
@@ -37,7 +37,7 @@ struct Held {
 }
 
 /// The location; cloned, the same one.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Memory(Arc<Mutex<Held>>);
 
 /// One operation at the far end: its time added to what the far end spent

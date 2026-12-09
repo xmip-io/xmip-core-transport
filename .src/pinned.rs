@@ -6,7 +6,7 @@
 //! A technology that authenticates its far end by a key no anchor vouches
 //! for — an SSH server's host key — asks [`Pinned::hold`] with the far end's
 //! name and the key's fingerprint as it connects, before it presents any
-//! credential: the first fingerprint a name presents is pinned, the same one
+//! secret: the first fingerprint a name presents is pinned, the same one
 //! again is held, and another is refused in words naming both, as a key not
 //! the far end's own. The runtime hands every transport it builds the
 //! node's pins, kept in one file under its data directory

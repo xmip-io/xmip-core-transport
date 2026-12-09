@@ -1,8 +1,9 @@
 //! A claimed artifact held through its receive cycle: told its verdict
 //! once, and returned where it was dropped if it never is.
 
-use crate::acknowledgement::{Acknowledgement, Verdict};
-use crate::error::Result;
+use std::mem::DropGuard;
+
+use crate::acknowledgement::Acknowledgement;
 
 use super::claiming::Claiming;
 use super::site::ClaimSite;
@@ -16,36 +17,21 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     where
         P: ClaimSite<Stamp = S> + Send + 'static,
     {
-        let hold = Hold {
-            claiming: self.clone(),
-            site,
-            claimed,
-            told: false,
-        };
-        Acknowledgement::deferred(move |verdict| hold.tell(verdict))
-    }
-}
-
-struct Hold<S: Clone + Eq + Send + 'static, P: ClaimSite<Stamp = S>> {
-    claiming: Claiming<S>,
-    site: P,
-    claimed: String,
-    told: bool,
-}
-
-impl<S: Clone + Eq + Send + 'static, P: ClaimSite<Stamp = S>> Hold<S, P> {
-    fn tell(mut self, verdict: Verdict) -> Result<()> {
-        self.told = true;
-        self.claiming.told(&self.site, &self.claimed, Some(verdict))
-    }
-}
-
-impl<S: Clone + Eq + Send + 'static, P: ClaimSite<Stamp = S>> Drop for Hold<S, P> {
-    /// Let go without a verdict: nothing was consumed, so the artifact goes
-    /// back where it was dropped.
-    fn drop(&mut self) {
-        if !self.told {
-            let _ = self.claiming.told(&self.site, &self.claimed, None);
-        }
+        // Let go without a verdict: nothing was consumed, so the artifact
+        // goes back where it was dropped.
+        let held = (self.clone(), site, claimed);
+        let held = DropGuard::new(held, |(claiming, site, claimed)| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "an artifact that cannot go back now is held with why \
+                          (`Claiming::held`) and goes back at the next listing; let go \
+                          unheard, there is no one to tell"
+            )]
+            let _ = claiming.told(&site, &claimed, None);
+        });
+        Acknowledgement::deferred(move |verdict| {
+            let (claiming, site, claimed) = DropGuard::dismiss(held);
+            claiming.told(&site, &claimed, Some(verdict))
+        })
     }
 }

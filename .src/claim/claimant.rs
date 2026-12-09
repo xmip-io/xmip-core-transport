@@ -41,6 +41,8 @@
 //! A name carrying the mark, a turn's name, or a sent file's not yet in
 //! place (`unfinished.rs`), is never an arrival ([`may_arrive`]).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use xcore::{Clock, SystemClock};
 
 use crate::error::Result;
@@ -168,6 +170,38 @@ impl Claimant {
             }
         }
         Ok(left)
+    }
+}
+
+/// Whether what a node's earlier starts still hold at a far end is yet to
+/// be returned, by the first receive that reaches it, so a far end out of
+/// reach as the node starts does not stop the node: what the claims of a
+/// Location of the file family ([`super::Claiming`]) and of an object store
+/// (`crate::listed::Claims`) each keep.
+#[derive(Debug)]
+pub(crate) struct Recovering(AtomicBool);
+
+impl Recovering {
+    /// Yet to be made: a node starting.
+    pub(crate) const fn due() -> Self {
+        Self(AtomicBool::new(true))
+    }
+
+    /// Nothing to make.
+    pub(crate) const fn done() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// What `recover` returned, run where the recovery is yet to be made;
+    /// nothing where it was made already, or where it failed, which leaves
+    /// it to the next call.
+    pub(crate) fn made<T>(&self, recover: impl FnOnce() -> Result<T>) -> Option<T> {
+        if !self.0.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        recover()
+            .inspect_err(|_| self.0.store(true, Ordering::SeqCst))
+            .ok()
     }
 }
 

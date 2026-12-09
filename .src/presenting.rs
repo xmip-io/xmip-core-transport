@@ -335,7 +335,7 @@ pub fn login_for(
     presenting: &Presenting,
     setting: &str,
 ) -> Result<Option<Login>> {
-    let named = login.as_ref().map_or("", |login| login.user.as_str());
+    let named = login.as_ref().map_or_default(|login| login.user.as_str());
     let user = holder_of(presenting, named, "the password of the user", setting)?;
     Ok(match login {
         Some(login) => Some(login),

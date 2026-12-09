@@ -432,7 +432,7 @@ mod tests {
                 topic: settings.text("topic").to_string(),
                 wait_ms: settings
                     .optional_duration("wait")
-                    .map_or(0, |wait| wait.as_millis()),
+                    .map_or_default(|wait| wait.as_millis()),
                 timeout: None,
             })
         }

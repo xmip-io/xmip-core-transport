@@ -39,6 +39,7 @@ use std::fmt;
 
 use crate::error::Result;
 
+pub(crate) use claimant::Recovering;
 pub use claimant::{
     Claim, Claimant, MARK, TURN, claim_of, is_claimed, is_turn, may_arrive, turn_of,
 };
@@ -110,7 +111,7 @@ impl Claimed {
 /// | family | native claim |
 /// | --- | --- |
 /// | file, FTP, FTPS, SFTP | a turn, then a rename to a name recording the node and the time |
-/// | S3, Azure Blob, Google Cloud Storage | a claim beside the object, written only where none lies (`crate::listed`) |
+/// | S3, Azure Blob, Google Cloud Storage | a claim beside the object, written where none lies |
 /// | POP3 | the session locks the maildrop |
 /// | SQL | `SELECT … FOR UPDATE SKIP LOCKED` |
 ///
@@ -284,7 +285,7 @@ mod tests {
             let listed = claims.take(&site, 2).expect("listed");
             taken.extend(listed.into_iter().map(|one| one.dropped));
         }
-        let all: Vec<String> = (0..10).map(|file| format!("order-{file}.edi")).collect();
+        let all = Vec::from_fn(10, |file| format!("order-{file}.edi"));
         assert_eq!(taken, all, "each taken once its stamp held, in order");
         // One stamp each as first found, one as decided on and one under its
         // turn: never every file at every listing, sixty here.
@@ -327,9 +328,7 @@ mod tests {
     #[test]
     fn one_listing_serves_the_takes_after_it_where_the_far_end_s_word_decides() {
         use crate::waiting::Heard;
-        let names: Vec<String> = (0..100)
-            .map(|file| format!("order-{file:03}.edi"))
-            .collect();
+        let names = Vec::from_fn(100, |file| format!("order-{file:03}.edi"));
         // Heard finished, as Linux hears a burst: one listing, and two
         // stamps a file, as decided on and under its turn.
         let site = Memory::default();
@@ -378,9 +377,7 @@ mod tests {
 
     #[test]
     fn one_listing_serves_the_takes_after_it_where_the_stability_check_decides() {
-        let names: Vec<String> = (0..100)
-            .map(|file| format!("order-{file:03}.edi"))
-            .collect();
+        let names = Vec::from_fn(100, |file| format!("order-{file:03}.edi"));
         // Two listings, the second finding each unchanged: what it left is
         // taken on its stamps, a stamp a file under its turn; where the far
         // end names no stamps, each asked by the first listing, and asked

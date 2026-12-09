@@ -231,18 +231,14 @@ pub trait Inserted {
 /// # Errors
 /// As `next`.
 pub fn next_insert<E: Inserted>(
-    mut next: impl FnMut() -> crate::error::Result<Option<E>>,
-) -> crate::error::Result<Option<Taken>> {
-    loop {
-        match next()? {
-            Some(event) => {
-                if let Some(arrived) = event.inserted() {
-                    return Ok(Some(arrived));
-                }
-            }
-            None => return Ok(None),
+    mut next: impl FnMut() -> Result<Option<E>>,
+) -> Result<Option<Taken>> {
+    while let Some(event) = next()? {
+        if let Some(arrived) = event.inserted() {
+            return Ok(Some(arrived));
         }
     }
+    Ok(None)
 }
 
 #[cfg(test)]

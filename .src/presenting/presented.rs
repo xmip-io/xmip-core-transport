@@ -219,7 +219,7 @@ impl Presented {
     }
 
     /// What a one-shot `form` says, the presentation's first step: an HTTP
-    /// credential, a key, a login's password, a client certificate.
+    /// `Authorization` value, a key, a login's password, a client certificate.
     ///
     /// # Errors
     ///

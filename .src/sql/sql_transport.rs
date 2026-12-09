@@ -21,6 +21,7 @@
 mod configured;
 mod loopback;
 
+use std::fmt;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,6 +72,26 @@ pub struct SqlTransport<W: Wire> {
     /// The connections a send inserts on and a receive queries on, logged
     /// in once per server and database and kept. Cloned, the same pool.
     connections: Pool<Kept<W>>,
+}
+
+impl<W: Wire> fmt::Debug for SqlTransport<W> {
+    /// Everything but the wire, which a technology need not show: its name
+    /// stands for it. The login shows its user alone.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqlTransport")
+            .field("technology", &W::NAME)
+            .field("presenting", &self.presenting)
+            .field("server", &self.server)
+            .field("database", &self.database)
+            .field("login", &self.login)
+            .field("query", &self.query)
+            .field("accept", &self.accept)
+            .field("refused", &self.refused)
+            .field("column", &self.column)
+            .field("timeout", &self.timeout)
+            .field("connections", &self.connections)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<W: Wire> SqlTransport<W> {

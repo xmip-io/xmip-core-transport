@@ -69,6 +69,7 @@ pub type Object = (String, String);
 /// What a store answers when asked for an object as it was listed: under
 /// its name, on the condition that it still bears the stamp the listing
 /// gave it.
+#[derive(Debug)]
 pub enum AsListed<T> {
     /// It still lies as listed, and this is what was asked of it.
     Held(T),
@@ -123,6 +124,7 @@ pub trait Store: Send + Sync {
 /// the elements inside it that hold its name and its stamp. S3 lists
 /// `<Contents>` with `<Key>` and `<ETag>`, Azure Blob `<Blob>` with `<Name>`
 /// and `<Etag>`; the scan is this one (`codec::xml`, a flat scan).
+#[derive(Debug)]
 pub struct Listing {
     pub entry: &'static str,
     pub name: &'static str,

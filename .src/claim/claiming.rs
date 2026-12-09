@@ -50,7 +50,6 @@
 //! until its node started again.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
@@ -58,7 +57,7 @@ use crate::error::Result;
 use crate::refused::Refused;
 use crate::waiting::Heard;
 
-use super::claimant::{Claimant, may_arrive};
+use super::claimant::{Claimant, Recovering, may_arrive};
 use super::site::ClaimSite;
 use undecided::{Listing, Taking, Undecided};
 
@@ -87,15 +86,17 @@ pub struct Held {
 
 /// One Location's claims. Cloned, it is the same memory: a transport and
 /// the acknowledgements it hands out share it.
+#[derive(Debug)]
 pub struct Claiming<S> {
     inner: Arc<Inner<S>>,
 }
 
+#[derive(Debug)]
 struct Inner<S> {
     claimant: Claimant,
     /// Whether what the claimant's node's earlier starts still hold is yet
     /// to be returned, by the first listing that reaches the far end.
-    recovering: AtomicBool,
+    recovering: Recovering,
     /// What the last listing found and did not take, and what of it no
     /// take has decided on since.
     listed: Mutex<Listing<S>>,
@@ -119,7 +120,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     /// Claims made as `claimant`, nothing remembered yet.
     #[must_use]
     pub fn new(claimant: Claimant) -> Self {
-        Self::built(claimant, false)
+        Self::built(claimant, Recovering::done())
     }
 
     /// Claims made as `claimant`, a node starting: what its node's earlier
@@ -128,14 +129,14 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     /// starts does not stop it, and a Send Location never connects for it.
     #[must_use]
     pub fn recovering(claimant: Claimant) -> Self {
-        Self::built(claimant, true)
+        Self::built(claimant, Recovering::due())
     }
 
-    fn built(claimant: Claimant, recovering: bool) -> Self {
+    fn built(claimant: Claimant, recovering: Recovering) -> Self {
         Self {
             inner: Arc::new(Inner {
                 claimant,
-                recovering: AtomicBool::new(recovering),
+                recovering,
                 listed: Mutex::default(),
                 heard: Mutex::default(),
                 refused: Refused::default(),
@@ -194,9 +195,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         site: &P,
         most: usize,
     ) -> Result<Vec<Taken>> {
-        if self.inner.recovering.swap(false, Ordering::SeqCst) && self.recover(site).is_err() {
-            self.inner.recovering.store(true, Ordering::SeqCst);
-        }
+        self.inner.recovering.made(|| self.recover(site));
         self.settle(site);
         let mut listing = self.inner.listed.locked();
         let mut heard = self.inner.heard.locked();
