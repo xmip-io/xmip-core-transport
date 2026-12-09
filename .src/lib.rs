@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// Every leaf's far end and many of its codecs live here, and read a Party's
+// bytes: arithmetic on them is checked, and every index is a `get`. A test
+// indexes the bytes it built itself.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The Transport capability: one protocol, both directions.
 //!

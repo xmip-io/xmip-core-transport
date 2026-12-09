@@ -21,8 +21,7 @@
 //! same writer over bytes held in memory: one code path.
 //!
 //! A block comes from a Party, so it is read with checked arithmetic and
-//! checked indexing (learn-rust-design.md, rule 13).
-#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+//! checked indexing (learn-rust-design.md, rule 13), as the whole crate is.
 
 use std::io::{self, BufRead, Write};
 
