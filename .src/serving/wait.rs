@@ -46,7 +46,8 @@ impl<'a> Wait<'a> {
             freed,
             turned,
             clock,
-            deadline: timeout.map(|timeout| Instant::now() + timeout),
+            // A timeout past what the clock holds waits as long as it takes.
+            deadline: timeout.and_then(|timeout| Instant::now().checked_add(timeout)),
             timeout,
         }
     }

@@ -9,6 +9,7 @@
 //! tallies them and settles once every one has a verdict — or was dropped
 //! without one, which is told as `None`.
 
+use std::mem::DropGuard;
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
@@ -43,51 +44,34 @@ pub fn together(
         settle: Some(Box::new(settle)),
     }));
     let each = Arc::new(each);
-    (0..count)
-        .map(|at| {
-            let mut place = Place {
-                tally: Some(Arc::clone(&tally)),
-                at,
-            };
-            let each = Arc::clone(&each);
-            Acknowledgement::deferred(move |verdict| {
-                let told = each(at, verdict);
-                let settled = place.counted(Some(verdict));
-                told.and(settled)
-            })
+    Vec::from_fn(count, |at| {
+        // One arrival's place in the tally: dropped uncounted, it counts as
+        // `None`, and a failure to settle then has nobody to tell.
+        let place = DropGuard::new(Arc::clone(&tally), move |tally| {
+            drop(counted(&tally, at, None));
+        });
+        let each = Arc::clone(&each);
+        Acknowledgement::deferred(move |verdict| {
+            let told = each(at, verdict);
+            let tally = DropGuard::dismiss(place);
+            told.and(counted(&tally, at, Some(verdict)))
         })
-        .collect()
+    })
 }
 
-/// One arrival's place in the tally; dropped uncounted, it counts as
-/// `None`.
-struct Place {
-    tally: Option<Arc<Mutex<Tally>>>,
-    at: usize,
-}
-
-impl Place {
-    fn counted(&mut self, verdict: Option<Verdict>) -> Result<()> {
-        let Some(tally) = self.tally.take() else {
+/// `verdict` counted at the arrival's place `at`: where it was the last,
+/// the tally settled.
+fn counted(tally: &Mutex<Tally>, at: usize, verdict: Option<Verdict>) -> Result<()> {
+    let (settle, verdicts) = {
+        let mut tally = tally.locked();
+        tally.verdicts[at] = verdict;
+        tally.left -= 1;
+        if tally.left > 0 {
             return Ok(());
-        };
-        let (settle, verdicts) = {
-            let mut tally = tally.locked();
-            tally.verdicts[self.at] = verdict;
-            tally.left -= 1;
-            if tally.left > 0 {
-                return Ok(());
-            }
-            (tally.settle.take(), std::mem::take(&mut tally.verdicts))
-        };
-        settle.map_or(Ok(()), |settle| settle(&verdicts))
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        drop(self.counted(None));
-    }
+        }
+        (tally.settle.take(), std::mem::take(&mut tally.verdicts))
+    };
+    settle.map_or(Ok(()), |settle| settle(&verdicts))
 }
 
 #[cfg(test)]

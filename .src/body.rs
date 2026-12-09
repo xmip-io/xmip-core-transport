@@ -8,6 +8,7 @@
 //! costs the far end nothing. What a technology fetches, opens or reads
 //! next is its own, handed in; when it is asked for is here.
 
+use std::fmt;
 use std::io::{self, Cursor, Read};
 
 use crate::error::Result;
@@ -65,6 +66,14 @@ where
     }
 }
 
+impl<F, R> fmt::Debug for Opened<F, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Opened")
+            .field("opened", &self.reader.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A body pulled a chunk at a time: `next` asked for one chunk after
 /// another — an NFS or SMB `READ`, the next block off a channel — until it
 /// says the end with `None`. The first is asked for by the first read.
@@ -112,6 +121,15 @@ where
         buffer[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
         self.at += n;
         Ok(n)
+    }
+}
+
+impl<F> fmt::Debug for Chunked<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Chunked")
+            .field("left", &(self.chunk.len() - self.at))
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
     }
 }
 

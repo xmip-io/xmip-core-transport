@@ -13,6 +13,7 @@ use crate::pool::{Pooled, alive};
 use crate::socket;
 
 /// A session over TCP: usable while its far end has it open.
+#[derive(Debug)]
 pub struct Line(pub TcpStream);
 
 impl Pooled for Line {

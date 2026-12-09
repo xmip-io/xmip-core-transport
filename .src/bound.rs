@@ -10,6 +10,7 @@
 //! technology keeps, as a TCP technology keeps
 //! [`crate::listening::Accepting::take_one`].
 
+use std::fmt;
 use std::net::UdpSocket;
 
 use crate::error::Result;
@@ -59,6 +60,14 @@ impl<T> Bound<T> {
             socket,
             address,
         }
+    }
+}
+
+impl<T> fmt::Debug for Bound<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bound")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 

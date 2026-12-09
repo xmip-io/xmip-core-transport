@@ -57,15 +57,13 @@ impl ArrivalIdentity {
             .copied()
             .filter(|name| taken.observation(name).is_none())
             .collect();
-        if dropped.is_empty() {
-            Ok(())
-        } else {
-            Err(protocol_error(format!(
+        dropped.is_empty().ok_or_else(|| {
+            protocol_error(format!(
                 "the arrival from {} dropped who sent it: {}",
                 taken.origin_uri,
                 dropped.join(", ")
-            )))
-        }
+            ))
+        })
     }
 }
 

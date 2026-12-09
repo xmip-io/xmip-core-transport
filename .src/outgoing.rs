@@ -21,6 +21,12 @@
 //! reuse carries the exchange again on a new one (`crate::pool`), so a body
 //! is opened afresh by every [`Outgoing::reader`]: from the Ledger again,
 //! or from the bytes held, never from what an earlier attempt left.
+//!
+//! The body read so, held to its length, is `outgoing/reader.rs`'s.
+
+mod reader;
+
+pub use reader::Reader;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -29,6 +35,7 @@ use std::io::{self, Read, Write};
 use context::MessageContext;
 
 use crate::error::{Result, TransportError, classify};
+use reader::{fill, unread};
 
 /// The bytes a streamed body is written on in, as the standard library's
 /// own copy does.
@@ -222,11 +229,7 @@ impl<'a> Outgoing<'a> {
             Body::Held(bytes) => Box::new(*bytes),
             Body::Opened(open) => open().map_err(|failed| unread(&failed))?,
         };
-        Ok(Reader {
-            body,
-            length: self.length,
-            read: 0,
-        })
+        Ok(Reader::new(body, self.length))
     }
 
     /// The body whole, in memory: what a technology whose protocol needs it
@@ -319,20 +322,6 @@ impl<'a> Outgoing<'a> {
     }
 }
 
-/// As much of `reader` as fills `piece`: less only at its end.
-fn fill(reader: &mut Reader<'_>, piece: &mut [u8]) -> Result<usize> {
-    let mut filled = 0;
-    while filled < piece.len() {
-        match reader.read(&mut piece[filled..]) {
-            Ok(0) => break,
-            Ok(taken) => filled += taken,
-            Err(failed) if failed.kind() == io::ErrorKind::Interrupted => {}
-            Err(failed) => return Err(unread(&failed)),
-        }
-    }
-    Ok(filled)
-}
-
 impl fmt::Debug for Outgoing<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -342,59 +331,6 @@ impl fmt::Debug for Outgoing<'_> {
             .field("checked", &self.still.is_some())
             .field("carrying", &self.context.is_some())
             .finish_non_exhaustive()
-    }
-}
-
-/// A body read from its start, held to its length: it ends where the
-/// length does, and says so in words where the body ends sooner or runs on.
-pub struct Reader<'a> {
-    body: Box<dyn Read + 'a>,
-    length: u64,
-    read: u64,
-}
-
-impl Read for Reader<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        let left = self.length - self.read;
-        if left == 0 {
-            // Asked past its length: the body must end here too.
-            let mut probe = [0u8; 1];
-            return match self.body.read(&mut probe)? {
-                0 => Ok(0),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the body runs on past its {} bytes", self.length),
-                )),
-            };
-        }
-        let most = out.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-        let taken = self.body.read(&mut out[..most])?;
-        if taken == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the body ended after {} of its {} bytes",
-                    self.read, self.length
-                ),
-            ));
-        }
-        self.read += taken as u64;
-        Ok(taken)
-    }
-}
-
-/// A body's read that failed: permanent where its bytes are not the ones
-/// kept, retryable where they could not be reached — Xmip Storage not
-/// answering is no verdict on the Message.
-fn unread(failed: &io::Error) -> TransportError {
-    let message = format!("the Message could not be read: {failed}");
-    if failed.kind() == io::ErrorKind::InvalidData {
-        TransportError::permanent(message)
-    } else {
-        TransportError::retryable(message)
     }
 }
 
@@ -409,9 +345,7 @@ mod tests {
     fn opened(length: usize, opens: &Cell<usize>) -> Outgoing<'_> {
         Outgoing::new(length as u64, move || {
             opens.set(opens.get() + 1);
-            let bytes: Vec<u8> = (0..length)
-                .map(|at| u8::try_from(at % 251).unwrap_or_default())
-                .collect();
+            let bytes = Vec::from_fn(length, |at| u8::try_from(at % 251).unwrap_or_default());
             Ok(Box::new(io::Cursor::new(bytes)))
         })
     }

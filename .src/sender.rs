@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
 use crate::error::{Result, TransportError, classify};
@@ -45,12 +45,12 @@ impl Sender {
     /// datagram could not be sent.
     pub fn send_to(&self, bytes: &[u8], target: &str) -> Result<()> {
         let peer = resolve(target)?;
-        let held = self.socket(peer)?;
-        let socket = held.as_ref().ok_or_else(|| unbound(peer))?;
-        socket
-            .send_to(bytes, peer)
-            .map_err(|e| classify("sending the datagram", &e))?;
-        Ok(())
+        self.socket(peer, |socket| {
+            socket
+                .send_to(bytes, peer)
+                .map_err(|e| classify("sending the datagram", &e))?;
+            Ok(())
+        })
     }
 
     /// Run `exchange` — a request and the answer to it — on the socket for
@@ -68,10 +68,10 @@ impl Sender {
         exchange: impl FnOnce(&UdpSocket, SocketAddr) -> Result<T>,
     ) -> Result<T> {
         let peer = resolve(target)?;
-        let held = self.socket(peer)?;
-        let socket = held.as_ref().ok_or_else(|| unbound(peer))?;
-        drain(socket)?;
-        exchange(socket, peer)
+        self.socket(peer, |socket| {
+            drain(socket)?;
+            exchange(socket, peer)
+        })
     }
 
     /// How many sockets this sender has bound: one per address family it
@@ -81,15 +81,22 @@ impl Sender {
         self.bound.load(Ordering::Relaxed)
     }
 
-    /// The socket for `peer`'s family, bound now where it is not yet.
-    fn socket(&self, peer: SocketAddr) -> Result<MutexGuard<'_, Option<UdpSocket>>> {
+    /// `using` run on the socket for `peer`'s family, held for it alone,
+    /// and bound now where it is not yet.
+    fn socket<T>(
+        &self,
+        peer: SocketAddr,
+        using: impl FnOnce(&UdpSocket) -> Result<T>,
+    ) -> Result<T> {
         let (kept, any) = if peer.is_ipv4() {
             (&self.v4, "0.0.0.0:0")
         } else {
             (&self.v6, "[::]:0")
         };
         let mut held = kept.locked();
-        if held.is_none() {
+        let socket = if let Some(socket) = held.take() {
+            socket
+        } else {
             let socket =
                 UdpSocket::bind(any).map_err(|e| classify("binding the sending socket", &e))?;
             if self.broadcast {
@@ -98,9 +105,9 @@ impl Sender {
                     .map_err(|e| classify("enabling broadcast", &e))?;
             }
             self.bound.fetch_add(1, Ordering::Relaxed);
-            *held = Some(socket);
-        }
-        Ok(held)
+            socket
+        };
+        using(held.insert(socket))
     }
 }
 
@@ -113,10 +120,6 @@ fn resolve(target: &str) -> Result<SocketAddr> {
         .ok_or_else(|| {
             TransportError::permanent(format!("{target} names no address")).at("sending")
         })
-}
-
-fn unbound(peer: SocketAddr) -> TransportError {
-    TransportError::permanent(format!("no socket was bound to send to {peer}"))
 }
 
 /// Everything waiting on `socket`, read and dropped: late answers, and on

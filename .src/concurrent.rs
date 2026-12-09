@@ -18,6 +18,7 @@ use crate::error::{Result, classify};
 
 /// A listener serving its clients; dropped, it stops accepting, and each
 /// client's session ends as the client leaves or its reads time out.
+#[derive(Debug)]
 pub struct Concurrent {
     address: String,
     stopped: Arc<AtomicBool>,
@@ -55,6 +56,12 @@ impl Concurrent {
                         continue;
                     };
                     let serve = Arc::clone(&serve);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "each client's thread runs on its own until the client leaves; \
+                                  one that could not start drops its client's connection, and \
+                                  the others are served"
+                    )]
                     let _ = std::thread::Builder::new()
                         .name(named.clone())
                         .spawn(move || serve(stream));
@@ -81,8 +88,17 @@ impl Drop for Concurrent {
         // The accept waits for a client: one more lets it see the stop,
         // through the bounded connect, so a stop never waits on the
         // operating system's own schedule.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the connect only wakes the accept, and its connection is let go at once"
+        )]
         let _ = crate::socket::connect_tcp(&self.address, Some(Duration::from_secs(1)));
         if let Some(accepting) = self.accepting.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a drop never fails: an accepting thread that panicked was told by the \
+                          panic hook as it panicked"
+            )]
             let _ = accepting.join();
         }
     }
@@ -100,6 +116,10 @@ mod tests {
         let far = Concurrent::start(listener, "echo", |mut stream| {
             let mut byte = [0];
             if stream.read_exact(&mut byte).is_ok() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a client gone before its echo fails its own read, as the test asserts"
+                )]
                 let _ = stream.write_all(&byte);
             }
         })

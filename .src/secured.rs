@@ -201,6 +201,17 @@ fn by(formed: impl crate::stand_in::Formed) -> crate::presenting::By {
     (Arc::new(stand_in), stand_in.form())
 }
 
+/// The names set, never a value.
+#[cfg(any(test, feature = "test-support"))]
+impl fmt::Debug for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kept = self.0.locked();
+        f.debug_struct("Kept")
+            .field("names", &kept.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl Secrets for Kept {
     fn secret(&self, name: &SecretName) -> std::result::Result<Option<Secret>, xcore::Failure> {

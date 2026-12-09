@@ -21,6 +21,7 @@ pub const WAIT: Option<Duration> = Some(Duration::from_secs(2));
 /// A protocol whose exchange is a line, answered with `ok`; `bye` is the
 /// connection's last; `wait` is answered later, by whoever takes its answer
 /// with [`owed`].
+#[derive(Debug)]
 pub struct Lines {
     reader: BufReader<Within>,
     peer: SocketAddr,
@@ -113,6 +114,7 @@ pub fn opened(stream: Within, accepted: SocketAddr) -> Result<Lines> {
 }
 
 /// A peer speaking lines.
+#[derive(Debug)]
 pub struct Peer {
     reader: BufReader<TcpStream>,
 }

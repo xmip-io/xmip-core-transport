@@ -44,18 +44,16 @@ fn crowded() -> Memory {
 #[test]
 fn the_removal_costs_no_more_than_a_millisecond_beyond_the_far_end() {
     let me = claimant(0);
-    let beyond = (0..FIVE)
-        .map(|_| {
-            let site = crowded();
-            let before = site.spent();
-            let started = Instant::now();
-            me.recover(&site).expect("recovered");
-            let all = started.elapsed();
-            let far_end = site.spent().saturating_sub(before);
-            assert_eq!(site.names().len(), 70, "thirty removed");
-            all.saturating_sub(far_end)
-        })
-        .collect();
+    let beyond = Vec::from_fn(FIVE, |_| {
+        let site = crowded();
+        let before = site.spent();
+        let started = Instant::now();
+        me.recover(&site).expect("recovered");
+        let all = started.elapsed();
+        let far_end = site.spent().saturating_sub(before);
+        assert_eq!(site.names().len(), 70, "thirty removed");
+        all.saturating_sub(far_end)
+    });
     let beyond = spread("a recovery beyond the far end's own work", beyond);
     assert!(
         beyond.fastest_of_five <= Duration::from_millis(1),

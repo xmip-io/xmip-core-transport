@@ -145,9 +145,7 @@ pub fn held_across_receives(
     rounds: usize,
     mut send: impl FnMut(&str, &[u8]) -> Result<()> + Send,
 ) {
-    let payloads: Vec<Vec<u8>> = (0..rounds)
-        .map(|round| format!("round {round}").into_bytes())
-        .collect();
+    let payloads = Vec::from_fn(rounds, |round| format!("round {round}").into_bytes());
     std::thread::scope(|scope| {
         let sending = scope.spawn(|| {
             for payload in &payloads {

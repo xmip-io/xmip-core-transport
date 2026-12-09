@@ -231,13 +231,15 @@ pub fn accept_within<A: Acceptor>(
     listener
         .nonblocking(true)
         .map_err(|e| classify("waiting for a connection", &e))?;
-    let deadline = Instant::now() + timeout;
+    // A timeout past what the clock holds waits as long as it takes.
+    let deadline = Instant::now().checked_add(timeout);
     let accepted = loop {
         // bounded: non-blocking, each wait inside the deadline above
         match listener.accept_now() {
             Ok(accepted) => break Ok(accepted),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                let left = deadline.saturating_duration_since(Instant::now());
+                let left =
+                    deadline.map_or(timeout, |at| at.saturating_duration_since(Instant::now()));
                 if left.is_zero() {
                     break Err(TransportError::retryable(format!(
                         "{nobody} within {} ms",

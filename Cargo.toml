@@ -24,15 +24,22 @@ tls = ["dep:tls"]
 # the technologies over xmip-core-library-mariadb, which ask for it.
 mariadb = ["dep:mariadb", "tls"]
 
-# The loopback payloads every technology's tests drive (payload.rs), and the
-# plain loopback wake a latency test is held beside (latency.rs, over
-# xcore::latency). A technology asks for it from its dev-dependencies, so the
-# fixtures reach its tests and never a production build (ADR-0044).
+# The fixtures every technology's tests drive — the loopback payloads
+# (payload.rs), a Message made as it is read (made.rs), the far ends that echo
+# a byte and serve lines (echo.rs, lines.rs), a peer that sends before it
+# reads (unread.rs), a stand-in presenter (stand_in.rs) and the secrets a test
+# sets (secured.rs) — and the plain loopback wake a latency test is held
+# beside (latency.rs, over xcore::latency). A technology asks for it from its
+# dev-dependencies, so the fixtures reach its tests and never a production
+# build (ADR-0044).
 test-support = ["xcore/test-support"]
 
 [dependencies]
-# XML character data, escaped and unescaped as every reader in the estate
-# does it.
+# The encoding primitives: XML character data as every reader in the estate
+# reads it (listed.rs), a node's location percent-encoded into a claimed
+# file's name (claim/claimant.rs), the Unicode form a SQL payload column is
+# written in (sql.rs), and the digest a made Message is held to (made.rs);
+# its failures this crate's error takes with `From`.
 codec = { workspace = true }
 # X.690, whose failures this crate's error takes with `From`, so a technology
 # that frames with it (snmp, iec-61850) writes `?`. The technologies depend on

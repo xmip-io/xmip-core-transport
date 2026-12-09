@@ -32,6 +32,8 @@
 //!                       publishes
 //!   outgoing.rs         what a send delivers: a body of a known length, read from its
 //!                       start a piece at a time as often as asked, and its key
+//!                       (outgoing/)
+//!     reader.rs         the body so read, held to its length, and a read that failed
 //!   file_name.rs        the name a send writes a Message under, for every technology
 //!                       that names what it writes: the file family, SMB, NFS, WebDAV
 //!                       and the object stores; its Send Location's `name` pattern
@@ -67,6 +69,10 @@
 //!                       secret, a Party's, Xmip's own — by which mechanism, for
 //!                       whom, read the one way (ADR-0019 clause 3)
 //!   secured.rs          the secret it presents, by name, read as it connects
+//!   pinned.rs           the keys far ends presented on first contact, every later
+//!                       contact held to them: an SSH server's host key
+//!   guard.rs            TLS a node terminates its receives with, presenting its
+//!                       `receive` certificate and verifying the client's (`tls`)
 //!   sharing.rs          what the Locations of one node share of a thing each names:
 //!                       a serial device's one port, by its path, handed to each
 //!                       transport as the runtime builds it
@@ -74,7 +80,7 @@
 //!   ieee802154.rs       an IEEE 802.15.4 radio: a frame to a short address, the
 //!                       next heard and who sent it; the kernel's interface is one,
 //!                       a technology's node in process another
-//!   loopback.rs        a transport that is both ends of one exchange, with its
+//!   loopback.rs         a transport that is both ends of one exchange, with its
 //!                       ceiling and refusals; what the System Tests drive (ADR-0051);
 //!                       both ends on two threads, and the poke that releases a far end
 //!
@@ -136,6 +142,8 @@
 //!   lines.rs            a protocol whose exchange is a line, served on a kept listener,
 //!                       and the peer that speaks it: driven by serving.rs's tests and
 //!                       the timing program, tests/measured
+//!   stand_in.rs         a presenter in one form, standing in for a mechanism's
+//!                       module, which a transport's tests never link
 //!   echo.rs             a far end echoing a byte, and the pooled session that asks
 //!                       it: driven by pool.rs's tests and the timing program
 //!   unread.rs           a peer that keeps sending while it waits for its answer:

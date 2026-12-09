@@ -11,6 +11,7 @@
 //! [`Accepting::take_one`], which the technology keeps: on its transport
 //! type, or as a closure over the session it serves.
 
+use std::fmt;
 use std::net::TcpListener;
 
 use crate::error::Result;
@@ -69,6 +70,14 @@ impl<T> Listening<T> {
     /// Where the address is taken, malformed, or not permitted.
     pub fn bound(taking: T, bind: &str) -> Result<Self> {
         Ok(Self::new(taking, socket::bind_tcp(bind)?))
+    }
+}
+
+impl<T> fmt::Debug for Listening<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listening")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 

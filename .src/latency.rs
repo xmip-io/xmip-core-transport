@@ -25,6 +25,7 @@ use xcore::latency::{Spread, spread};
 /// A plain loopback TCP connection with a thread waiting on its far side:
 /// each [`TcpControl::poke`] is one byte written and the wake it causes
 /// measured.
+#[derive(Debug)]
 pub struct TcpControl {
     near: TcpStream,
     sent: Arc<Mutex<Vec<Instant>>>,

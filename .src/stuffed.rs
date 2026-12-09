@@ -32,9 +32,11 @@ const TERMINATOR: &[u8] = b"\r\n.\r\n";
 #[must_use]
 pub fn stuff(bytes: &[u8]) -> Vec<u8> {
     let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len() + 8));
-    // Bytes held in memory take every write.
-    let _ = stuffing.write_all(bytes);
-    stuffing.end().unwrap_or_default()
+    // Bytes held in memory take every write: nothing here fails.
+    stuffing
+        .write_all(bytes)
+        .and_then(|()| stuffing.end())
+        .unwrap_or_default()
 }
 
 /// A writer that dot-stuffs what is written through it into `W`, a piece
@@ -113,8 +115,7 @@ pub fn read_stuffed(reader: &mut impl BufRead, max: usize) -> Result<Vec<u8>> {
         if wire == b".\r\n" {
             return Ok(Vec::new());
         }
-        if wire.ends_with(TERMINATOR) {
-            let body = &wire[..wire.len() - TERMINATOR.len()];
+        if let Some(body) = wire.strip_suffix(TERMINATOR) {
             return Ok(unstuff(body));
         }
     }
