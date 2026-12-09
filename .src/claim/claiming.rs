@@ -178,11 +178,16 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         let mut finished = self.inner.heard.locked();
         for each in heard {
             match each {
-                Heard::Finished(name) => {
-                    finished.words += 1;
-                    let word = finished.words;
-                    finished.names.insert(name.clone(), word);
-                }
+                Heard::Finished(name) => match finished.words.checked_add(1) {
+                    Some(word) => {
+                        finished.words = word;
+                        finished.names.insert(name.clone(), word);
+                    }
+                    // Never: a word a nanosecond spends the count in 584
+                    // years. Spent, nothing heard holds, as where changes
+                    // went unheard, and the count starts again.
+                    None => *finished = Finished::default(),
+                },
                 Heard::Begun(name) => {
                     finished.names.remove(name);
                 }

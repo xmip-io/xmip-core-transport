@@ -231,16 +231,16 @@ pub fn turn_of(dropped: &str) -> String {
 /// The claim `name` records; nothing where it records none.
 #[must_use]
 pub fn claim_of(name: &str) -> Option<Claim<'_>> {
-    let at = name.rfind(MARK)?;
-    let (claimant, nanos) = name[at + MARK.len()..].split_once('.')?;
-    let read = at > 0
-        && !claimant.is_empty()
-        && !nanos.is_empty()
-        && nanos.bytes().all(|byte| byte.is_ascii_digit());
-    read.then(|| Claim {
-        dropped: &name[..at],
-        claimant,
-    })
+    let (dropped, claimed) = name.rsplit_once(MARK)?;
+    let (claimant, nanos) = claimed.split_once('.')?;
+    let read = !dropped.is_empty() && !claimant.is_empty() && digits(nanos);
+    read.then_some(Claim { dropped, claimant })
+}
+
+/// Whether `run` is a number a name carries: one digit or more, and
+/// nothing else.
+pub(super) fn digits(run: &str) -> bool {
+    !run.is_empty() && run.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether `name` is an artifact's turn.

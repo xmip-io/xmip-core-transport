@@ -172,6 +172,11 @@ impl Presenting {
 
     /// The first: what a technology that presents one identity presents.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "never empty: `own` and `xmip` hold one identity, `party` refuses none, and \
+                  nothing removes one"
+    )]
     pub fn first(&self) -> &Presented {
         &self.identities[0]
     }

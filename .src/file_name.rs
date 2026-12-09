@@ -97,7 +97,8 @@ impl Naming {
     ) -> Result<String> {
         let (folder, given) = path
             .rfind('/')
-            .map_or((own, path), |at| path.split_at(at + 1));
+            .and_then(|at| path.split_at_checked(at.checked_add(1)?))
+            .unwrap_or((own, path));
         Ok(format!(
             "{folder}{}",
             self.file_name(outgoing, given, place)?

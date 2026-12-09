@@ -50,7 +50,8 @@ impl Turned {
         if self.callers.len() < MOST_HELD {
             self.callers.push(TurnedAway { peer, why });
         } else {
-            self.beyond += 1;
+            // A count to read, never a length: past its most it stays there.
+            self.beyond = self.beyond.saturating_add(1);
         }
     }
 

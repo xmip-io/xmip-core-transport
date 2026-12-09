@@ -29,10 +29,15 @@ impl Objects {
     /// `bytes` held as `held`, over whatever lay there, stamped anew: the
     /// stamp.
     pub fn write(&mut self, held: String, bytes: Vec<u8>) -> u64 {
-        self.writes += 1;
-        self.stamps.insert(held.clone(), self.writes);
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "one a write to a far end in this process, which makes nowhere near 2^64"
+        )]
+        let stamp = self.writes + 1;
+        self.writes = stamp;
+        self.stamps.insert(held.clone(), stamp);
         self.bytes.insert(held, bytes);
-        self.writes
+        stamp
     }
 
     /// `held` let go, where it lay: whether it did.
@@ -110,8 +115,14 @@ impl<T> Queues<T> {
     /// `body` held at the end of `queue`, under the identifier `named`
     /// makes of its number — the first sent `1` — and that identifier.
     pub fn push(&mut self, queue: &str, body: T, named: impl FnOnce(u64) -> String) -> String {
-        self.sent += 1;
-        let id = named(self.sent);
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "one a message sent to a far end in this process, which takes nowhere near \
+                      2^64"
+        )]
+        let sent = self.sent + 1;
+        self.sent = sent;
+        let id = named(sent);
         self.queues
             .entry(queue.to_string())
             .or_default()

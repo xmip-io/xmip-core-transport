@@ -43,7 +43,7 @@ use xcore::{Clock, SystemClock};
 
 use crate::error::Result;
 
-use super::claimant::Claimant;
+use super::claimant::{Claimant, digits};
 use super::site::ClaimSite;
 
 /// What a sent file not yet in place carries between its target's name
@@ -176,25 +176,14 @@ impl Claimant {
 /// where `name` is no sent file not yet in place.
 ///
 /// Read from its end, a dot at a time, never searched: every name a
-/// listing finds is asked, and most are not one.
+/// listing finds is asked, and most are not one, which the first dot tells.
 #[must_use]
 pub fn sender_of(name: &str) -> Option<&str> {
-    let bytes = name.as_bytes();
-    let counted = before(bytes, bytes.len(), u8::is_ascii_digit)?;
-    let numbered = before(bytes, counted, u8::is_ascii_digit)?;
-    let named = before(bytes, numbered, |byte| *byte != b'.')?;
-    let target = name[..named].strip_suffix(&SENDING[..SENDING.len() - 1])?;
-    (!target.is_empty()).then(|| &name[named + 1..numbered])
-}
-
-/// Where the dot lies before the run of `bytes` up to `end` that `kept`
-/// takes: `None` where the run is empty or no dot ends it.
-fn before(bytes: &[u8], end: usize, kept: impl Fn(&u8) -> bool) -> Option<usize> {
-    let mut at = end;
-    while at > 0 && kept(&bytes[at - 1]) {
-        at -= 1;
-    }
-    (at < end && at > 0 && bytes[at - 1] == b'.').then(|| at - 1)
+    let (rest, _) = name.rsplit_once('.').filter(|(_, nanos)| digits(nanos))?;
+    let (rest, _) = rest.rsplit_once('.').filter(|(_, count)| digits(count))?;
+    let (marked, claimant) = rest.rsplit_once('.')?;
+    let target = marked.strip_suffix(SENDING.strip_suffix('.')?)?;
+    (!target.is_empty() && !claimant.is_empty()).then_some(claimant)
 }
 
 /// Whether `name` is a sent file not yet in place: never an arrival.

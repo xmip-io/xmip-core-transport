@@ -21,6 +21,9 @@ use std::time::Duration;
 /// enough to fill the socket buffers on both sides several times over.
 pub const UNREAD: usize = 4 << 20;
 
+/// The filler is sent a chunk of this many bytes at a time.
+const CHUNK: usize = 64 << 10;
+
 /// Connect to `address`, send `head` and then [`UNREAD`] bytes of `filler`,
 /// shut the write side, and only then hand the connection to `answer` to
 /// read what the far end said. A far end that ends through `finish` has
@@ -44,10 +47,10 @@ pub fn answered_over_unread<T>(
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .expect("bounding the writes");
-    let chunk = vec![filler; 64 << 10];
+    let chunk = vec![filler; CHUNK];
     let mut sending = || -> std::io::Result<()> {
         stream.write_all(head)?;
-        for _ in 0..UNREAD / chunk.len() {
+        for _ in 0..UNREAD / CHUNK {
             stream.write_all(&chunk)?;
         }
         Ok(())

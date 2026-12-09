@@ -65,8 +65,9 @@ impl DerefMut for Operation<'_> {
 
 impl Drop for Operation<'_> {
     fn drop(&mut self) {
+        // A sum to read, never a length: past its most it stays there.
         let spent = self.started.elapsed();
-        self.held.spent += spent;
+        self.held.spent = self.held.spent.saturating_add(spent);
     }
 }
 
@@ -86,8 +87,12 @@ impl Memory {
     /// `name` written as `bytes`.
     pub fn drop_file(&self, name: &str, bytes: &[u8]) {
         let mut held = self.held();
-        held.writes += 1;
-        let stamp = held.writes;
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "one a write, and a test makes nowhere near 2^64 writes"
+        )]
+        let stamp = held.writes + 1;
+        held.writes = stamp;
         held.files.insert(name.to_string(), (bytes.to_vec(), stamp));
     }
 
@@ -157,7 +162,7 @@ impl ClaimSite for Memory {
             stall.wait();
         }
         let mut held = self.held();
-        held.listings += 1;
+        held.listings = held.listings.saturating_add(1);
         Ok(held
             .files
             .iter()
@@ -180,7 +185,7 @@ impl ClaimSite for Memory {
 
     fn stamp(&self, name: &str) -> Result<Option<u64>> {
         let mut held = self.held();
-        held.stamps_asked += 1;
+        held.stamps_asked = held.stamps_asked.saturating_add(1);
         Ok(held.files.get(name).map(|(_, stamp)| *stamp))
     }
 

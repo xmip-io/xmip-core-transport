@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::time::Duration;
 
 use super::unbound;
-use crate::error::{Result, classify};
+use crate::error::{Result, TransportError, classify};
 
 /// Bind a datagram socket at `bind` with `timeout` on its receives, and
 /// report the address actually assigned.
@@ -88,7 +88,13 @@ pub fn receive_datagram<'b>(
     let (read, peer) = socket
         .recv_from(buffer)
         .map_err(|e| classify("receiving a datagram", &e))?;
-    Ok((&buffer[..read], peer))
+    let room = buffer.len();
+    let taken = buffer.get(..read).ok_or_else(|| {
+        TransportError::permanent(format!(
+            "the operating system said it filled {read} bytes of a {room}-byte buffer"
+        ))
+    })?;
+    Ok((taken, peer))
 }
 
 #[cfg(test)]
