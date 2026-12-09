@@ -365,6 +365,7 @@ mod tests {
     use super::*;
     use crate::arrived::Arrived;
     use crate::direction::Directions;
+    use xcore::settings::given;
 
     struct Example {
         address: String,
@@ -443,18 +444,16 @@ mod tests {
     }
 
     /// A Location for the topic `orders`, with `more` beside it.
-    fn orders(more: &[(&str, Given)]) -> Vec<(String, Given)> {
-        let topic = ("topic".to_string(), Given::Text("orders".to_string()));
-        let more = more
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.clone()));
-        std::iter::once(topic).chain(more).collect()
+    fn orders(more: &[(String, Given)]) -> Vec<(String, Given)> {
+        let mut settings = vec![given("topic", "orders")];
+        settings.extend_from_slice(more);
+        settings
     }
 
     #[test]
     fn a_locations_configured_timeout_reaches_the_technology() {
-        assert_eq!(Example::SETTINGS.problems(), Vec::<String>::new());
-        let given = orders(&[(TIMEOUT, Given::Text("250ms".to_string()))]);
+        Example::SETTINGS.assert_sound();
+        let given = orders(&[given(TIMEOUT, "250ms")]);
         for side in [Applies::Receive, Applies::Send] {
             let built = Example::open("host:1", side, &given).expect("built");
             assert_eq!(built.timeout, Some(Duration::from_millis(250)), "{side:?}");
@@ -470,7 +469,7 @@ mod tests {
             "a technology that keeps no listener listens on nothing"
         );
 
-        let wrong = orders(&[(TIMEOUT, Given::Integer(250))]);
+        let wrong = orders(&[(TIMEOUT.to_string(), Given::Integer(250))]);
         let Err(refused) = Example::open("host:1", Applies::Receive, &wrong) else {
             panic!("a timeout is a duration");
         };
@@ -491,7 +490,7 @@ mod tests {
                 "How long a receive waits for a frame before it finds none.",
             )],
         };
-        assert_eq!(DEFAULTED.problems(), Vec::<String>::new());
+        DEFAULTED.assert_sound();
         let declared = DEFAULTED.setting(TIMEOUT).expect("declared");
         assert_eq!(declared.kind, Kind::Duration);
         let default = Fixed::Duration(Duration::from_secs(2));
@@ -521,7 +520,7 @@ mod tests {
 
     #[test]
     fn a_location_is_read_through_the_declaration_and_built() {
-        let given = [("topic".to_string(), Given::Text("orders".to_string()))];
+        let given = [given("topic", "orders")];
         let built = Example::open("host:1", Applies::Receive, &given).expect("built");
         assert_eq!(built.topic, "orders");
         assert_eq!(built.wait_ms, 5000);
@@ -532,7 +531,7 @@ mod tests {
 
     #[test]
     fn the_scheme_an_address_is_entered_with_is_off_it_in_the_technologys_terms() {
-        let given = [("topic".to_string(), Given::Text("orders".to_string()))];
+        let given = [given("topic", "orders")];
         let built = Example::open("EXAMPLE://host:1/orders", Applies::Send, &given);
         assert_eq!(built.expect("built").address, "host:1/orders");
         let bare = Example::open("host:1", Applies::Send, &given).expect("built");
