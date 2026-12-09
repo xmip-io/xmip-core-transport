@@ -29,6 +29,11 @@ pub struct Presented {
     secured: Secured,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "a `Channel` is non-exhaustive and grows the channel binding a mechanism asks \
+              for: it goes by reference, as authenticate's `Presenter` takes it"
+)]
 impl Presented {
     /// The identity `value`, presenting the secret `secured` names, going
     /// out by each of `by`.
@@ -262,6 +267,11 @@ impl Presented {
     /// # Errors
     ///
     /// Permanent where it says nothing, or no UTF-8.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the presenter's error says only that the bytes are no text; this one names \
+                  the identity, the form and the technology"
+    )]
     pub fn said_text_by(
         &self,
         form: Form,
@@ -269,7 +279,7 @@ impl Presented {
         technology: &str,
     ) -> Result<String> {
         let said = self.first_said(form, exchange)?;
-        String::from_utf8(said.bytes().to_vec()).map_err(|_| {
+        said.text().map(str::to_owned).map_err(|_| {
             TransportError::permanent(format!(
                 "the identity by the secret '{}' says no UTF-8 in {form}, which {technology} \
                  carries as text",

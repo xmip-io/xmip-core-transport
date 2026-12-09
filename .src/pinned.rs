@@ -69,12 +69,17 @@ impl Pinned {
     /// # Errors
     /// A permanent failure where another fingerprint is pinned for `name`,
     /// naming both; where the file could not be read or written.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock spans the check, the file's read and the append, so two first \
+                  contacts with one name never pin two keys"
+    )]
     pub fn hold(&self, name: &str, fingerprint: &str) -> Result<()> {
         let mut held = self.held.locked();
         if held.is_none() {
             *held = Some(self.read()?);
         }
-        let pins = held.get_or_insert_with(BTreeMap::new);
+        let pins = held.get_or_insert_default();
         match pins.get(name) {
             Some(pinned) if pinned == fingerprint => Ok(()),
             Some(pinned) => Err(TransportError::permanent(format!(

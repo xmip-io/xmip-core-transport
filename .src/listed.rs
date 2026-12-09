@@ -43,15 +43,19 @@
 //! again under its name is a new arrival. On `Verdict::Failed` it is left,
 //! and the next receive lists and gets it again: at least once, never a
 //! loss. What a technology lists, gets, deletes and creates with is its
-//! own ([`Store`]):
+//! own ([`Store`]), and a store reached through a client that names the
+//! bucket in each call is a [`Bucket`] over it ([`Buckets`]):
 //!
 //! ```text
+//!   bucket.rs   one bucket under one prefix through its store's client: the
+//!               Store each object-store technology's client is
 //!   claims.rs   one Location's claims: the listing won, the recovery of a
 //!               starting node, the claims not yet let go, one by address
 //!   hold.rs     a claimed object's acknowledgement, its claim let go
 //!               however the cycle ends
 //! ```
 
+mod bucket;
 mod claims;
 mod hold;
 #[cfg(test)]
@@ -59,6 +63,7 @@ mod memory;
 
 use crate::error::{Result, protocol_error};
 
+pub use bucket::{Bucket, Buckets};
 pub use claims::Claims;
 
 /// An object as a listing names it: its name and its stamp, which changes
@@ -76,6 +81,18 @@ pub enum AsListed<T> {
     /// It was written again or deleted since it was listed: nothing was
     /// done to it.
     Changed,
+}
+
+impl<T> AsListed<T> {
+    /// What was asked of it, read by `f` where it still lies as listed:
+    /// the body of an answer, nothing of a delete's.
+    #[must_use]
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> AsListed<U> {
+        match self {
+            Self::Held(held) => AsListed::Held(f(held)),
+            Self::Changed => AsListed::Changed,
+        }
+    }
 }
 
 /// Why a body the store no longer holds as listed is not read.
@@ -153,7 +170,15 @@ impl Listing {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
+
+    #[test]
+    fn what_lies_as_listed_is_read_and_what_changed_stays_changed() {
+        assert_matches!(AsListed::Held("ab").map(str::len), AsListed::Held(2));
+        assert_matches!(AsListed::<&str>::Changed.map(str::len), AsListed::Changed);
+    }
 
     #[test]
     fn a_listing_names_each_entry_with_its_stamp_and_an_unstamped_one_is_an_error() {

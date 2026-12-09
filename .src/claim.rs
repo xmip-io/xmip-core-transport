@@ -176,6 +176,8 @@ impl ResourceClaim for NoNativeClaim {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::memory::Memory;
     use super::*;
     use crate::acknowledgement::{Refusal, Verdict};
@@ -211,6 +213,11 @@ mod tests {
         }
         let claimants = [claiming(0), claiming(1)];
         let took: Vec<Vec<Vec<u8>>> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "every claimant is spawned before any is joined, so they race: a lazy \
+                          chain would join each before the next starts"
+            )]
             let racing: Vec<_> = claimants
                 .iter()
                 .map(|claims| {
@@ -615,7 +622,7 @@ mod tests {
         );
         assert!(is_claimed("order.edi.xmip-claim"));
         assert!(!is_claimed("order.edi"));
-        assert!(claim_of("order.edi.xmip-claim.node.later").is_none());
+        assert_matches!(claim_of("order.edi.xmip-claim.node.later"), None);
     }
 
     #[test]

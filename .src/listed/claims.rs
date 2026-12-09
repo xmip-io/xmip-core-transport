@@ -230,7 +230,7 @@ impl Claims {
             let AsListed::Held(held) = store.get(claim, stamp)? else {
                 continue;
             };
-            let holder = std::str::from_utf8(&held).ok().and_then(claim_of);
+            let holder = str::from_utf8(&held).ok().and_then(claim_of);
             if holder.is_some_and(|holder| me.is_earlier_start(holder.claimant))
                 && matches!(store.delete(claim, stamp)?, AsListed::Held(()))
             {
@@ -246,6 +246,12 @@ impl Claims {
     /// # Errors
     /// Where `artifact` names no object of `store`, or the store could not
     /// be listed.
+    #[expect(
+        clippy::unused_self,
+        reason = "asked of the Location's claims as their claim and release are, so a \
+                  transport's `ResourceClaim` speaks to one value; what lies unclaimed is the \
+                  store's alone to say"
+    )]
     pub fn is_available(&self, store: &dyn Store, artifact: &Artifact) -> Result<bool> {
         let name = name_in(store, artifact)?;
         if !may_arrive(name) {
@@ -300,6 +306,7 @@ mod tests {
     use crate::acknowledgement::{Acknowledgement, Refusal, Verdict};
     use crate::claim::MARK;
     use crate::node::{NodeLocation, NodeStart};
+    use std::assert_matches;
     use std::io::Read;
 
     const CLAIM: &str = "a.edi.xmip-claim";
@@ -376,7 +383,7 @@ mod tests {
             ["memory://inbox/b.edi"],
             "the failed one, not the refused one"
         );
-        assert!(store.bytes("c.edi").is_some(), "still there");
+        assert_matches!(store.bytes("c.edi"), Some(_), "still there");
     }
 
     #[test]
@@ -474,6 +481,11 @@ mod tests {
         // Each node lists before either reads, as two nodes polling one
         // bucket do, and reads what it listed before either is told.
         let nodes = [node(0), node(1)];
+        #[expect(
+            clippy::needless_collect,
+            reason = "both nodes list before either reads: a lazy chain would read each \
+                      listing before the next is made"
+        )]
         let listed: Vec<Arrived> = nodes
             .iter()
             .flat_map(|node| receive(&store, node).expect("listed"))
@@ -499,6 +511,11 @@ mod tests {
         }
         let nodes = [node(0), node(1)];
         let took: Vec<Vec<Vec<u8>>> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "every node is spawned before any is joined, so they race: a lazy \
+                          chain would join each before the next starts"
+            )]
             let racing: Vec<_> = nodes
                 .iter()
                 .map(|claims| {
@@ -561,7 +578,7 @@ mod tests {
         store.asked();
         assert!(receive(&store, &second).expect("listed").is_empty());
         assert_eq!(store.asked(), ["list"], "a claim listed beside it: unasked");
-        let late: Arc<dyn Store> = Arc::new(Before(store.clone(), earlier.clone()));
+        let late: Arc<dyn Store> = Arc::new(Before(store.clone(), earlier));
         assert!(second.listed(&late, usize::MAX).expect("listed").is_empty());
         assert_eq!(
             store.asked(),
@@ -616,7 +633,7 @@ mod tests {
             kept.message.contains("let go at the next listing"),
             "{kept}"
         );
-        assert!(store.bytes(CLAIM).is_some(), "kept");
+        assert_matches!(store.bytes(CLAIM), Some(_), "kept");
         store.failing(None);
         store.asked();
         let again = receive(&store, &claims).expect("listed").remove(0);
@@ -632,6 +649,10 @@ mod tests {
     fn a_dead_nodes_claim_is_let_go_as_it_starts_again_and_by_no_other() {
         let store = Memory::holding(&[("a.edi", b"one")]);
         // The node dies holding its claim: nothing is told, nothing let go.
+        #[expect(
+            clippy::mem_forget,
+            reason = "a node that dies runs no drop: its arrival's claim is never let go"
+        )]
         std::mem::forget(receive(&store, &node(0)).expect("listed"));
         assert!(
             receive(&store, &node(1)).expect("listed").is_empty(),
@@ -639,7 +660,7 @@ mod tests {
         );
         let other = Claims::recovering(claimant(1));
         assert!(receive(&store, &other).expect("listed").is_empty());
-        assert!(store.bytes(CLAIM).is_some(), "another node's claim is left");
+        assert_matches!(store.bytes(CLAIM), Some(_), "another node's claim is left");
         store.asked();
         let again = Claims::recovering(claimant(0));
         let arrived = receive(&store, &again).expect("listed").remove(0);
@@ -673,7 +694,7 @@ mod tests {
             receive(&store, &second).expect("listed").is_empty(),
             "not taken again"
         );
-        assert!(store.bytes(CLAIM).is_some(), "the live claim is left");
+        assert_matches!(store.bytes(CLAIM), Some(_), "the live claim is left");
         assert_eq!(held.taken().expect("the first's").bytes, b"one");
         assert!(store.names().is_empty(), "the object and its claim gone");
     }
@@ -694,10 +715,14 @@ mod tests {
     #[test]
     fn a_starting_node_the_store_fails_lets_go_at_the_first_listing_that_reaches_it() {
         let store = Memory::holding(&[("a.edi", b"one")]);
+        #[expect(
+            clippy::mem_forget,
+            reason = "a node that dies runs no drop: its arrival's claim is never let go"
+        )]
         std::mem::forget(receive(&store, &node(0)).expect("listed"));
         let again = Claims::recovering(claimant(0));
         store.failing(Some(("list", "503 SlowDown")));
-        assert!(receive(&store, &again).is_err(), "out of reach");
+        assert_matches!(receive(&store, &again), Err(_), "out of reach");
         store.failing(None);
         let arrived = receive(&store, &again).expect("listed").remove(0);
         assert_eq!(arrived.taken().expect("received").bytes, b"one");

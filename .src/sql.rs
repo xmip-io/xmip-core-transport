@@ -171,16 +171,15 @@ pub fn destination<'a>(
     server: &'a str,
     database: &'a str,
 ) -> Result<Destination<'a>> {
-    let refused = || {
-        TransportError::permanent(format!(
-            "{target:?} is not database/table/column or table/column"
-        ))
-    };
+    const NAMED: &str = "database/table/column or table/column";
+    let refused = || TransportError::permanent(format!("{target:?} is not {NAMED}"));
     let (server, named) = match Target::naming_server(schemes, target) {
         Some(named) => (named.authority(), named),
         None => (server, Target::relative(target)),
     };
-    let segments = named.segments().map_err(|_| refused())?;
+    let segments = named.segments().map_err(|empty| {
+        TransportError::permanent(format!("{target:?} is not {NAMED}: {empty}"))
+    })?;
     let (database, table, column) = match segments.as_slice() {
         [database, table, column] => (*database, *table, *column),
         [table, column] => (database, *table, *column),
@@ -243,6 +242,8 @@ pub fn next_insert<E: Inserted>(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     use ::sql::TSQL;
@@ -293,13 +294,13 @@ mod tests {
         );
         let refused = utf8.literal(&[0xff, 0xfe], &TSQL).expect_err("not UTF-8");
         assert!(refused.message.contains("utf-8"), "{refused}");
-        assert!(utf8.literal(b"a\0row", &TSQL).is_err(), "a NUL");
+        assert_matches!(utf8.literal(b"a\0row", &TSQL), Err(_), "a NUL");
         let utf16 = Column::Text(Form::Utf16Le);
         assert_eq!(utf16.literal(&[0x41, 0], &TSQL).expect("UTF-16LE"), "N'A'");
         assert_eq!(utf16.bytes("A", &TSQL).expect("encoded"), [0x41, 0]);
         assert_eq!(utf16.stored(Literal::Text("A".into())), [0x41, 0]);
         assert_eq!(utf16.stored(Literal::Bytes(vec![0xff])), [0xff]);
-        assert!(utf16.literal(b"A", &TSQL).is_err(), "an odd length");
+        assert_matches!(utf16.literal(b"A", &TSQL), Err(_), "an odd length");
     }
 
     #[test]
@@ -376,6 +377,6 @@ mod tests {
         let mut next = || Ok(events.pop().flatten());
         let first = next_insert(&mut next).expect("insert").expect("one");
         assert_eq!(first.bytes, b"row");
-        assert!(next_insert(&mut next).expect("closed").is_none());
+        assert_matches!(next_insert(&mut next).expect("closed"), None);
     }
 }

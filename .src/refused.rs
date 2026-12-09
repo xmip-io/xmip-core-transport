@@ -84,11 +84,11 @@ where
             kept.push(item);
         }
         // What was refused while this listing asked is kept too, and is
-        // the newer stamp.
+        // the newer stamp: laid over what still lies as it was refused.
         let mut now = self.held.locked();
-        for (name, was) in still {
-            now.entry(name).or_insert(was);
-        }
+        still.extend(now.drain());
+        *now = still;
+        drop(now);
         kept
     }
 

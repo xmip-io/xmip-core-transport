@@ -210,6 +210,8 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         if taking.taken.is_empty() && taking.broken.is_none() && listing.undecided.is_empty() {
             self.listing(site, &mut listing, &mut heard, &mut taking)?;
         }
+        drop(heard);
+        drop(listing);
         match taking.broken {
             Some(failed) if taking.taken.is_empty() => Err(failed),
             _ => Ok(taking.taken),

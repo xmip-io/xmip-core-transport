@@ -125,14 +125,11 @@ impl Claimant {
         // removed: a node starting meanwhile passes over it.
         let unfinished = self.sending(target);
         let written = unfinished.name();
-        let placed = placing
+        placing
             .write(written)
             .and_then(|()| kept())
-            .and_then(|()| placing.replace(written, target));
-        if placed.is_err() {
-            placing.discard(written);
-        }
-        placed
+            .and_then(|()| placing.replace(written, target))
+            .inspect_err(|_| placing.discard(written))
     }
 
     /// The name a send to `target`, a name in its directory, writes under

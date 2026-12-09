@@ -173,6 +173,7 @@ impl ClaimSite for Memory {
             return Ok(false);
         }
         held.turns.insert(turn.to_string(), claimant.to_string());
+        drop(held);
         Ok(true)
     }
 

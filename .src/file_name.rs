@@ -177,6 +177,8 @@ pub fn received_as(name: Option<&str>) -> context::MessageContext {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     const ID: &str = "0199f0a1-7c2e-7000-8000-000000000001";
@@ -238,8 +240,9 @@ mod tests {
         assert_eq!(Naming::read(&read), Naming::by("o-{message}.edi"));
         let none = declared.read(Applies::Send, &[]).expect("read");
         assert_eq!(Naming::read(&none).pattern(), None);
-        assert!(
-            declared.read(Applies::Receive, &given).is_err(),
+        assert_matches!(
+            declared.read(Applies::Receive, &given),
+            Err(_),
             "a Receive Location writes nothing, so names nothing"
         );
     }
