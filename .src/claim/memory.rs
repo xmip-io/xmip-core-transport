@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use xcore::lock::Locked;
 
@@ -34,6 +34,9 @@ struct Held {
     tells_finished: bool,
     /// The time spent in the far end's operations so far.
     spent: Duration,
+    /// Where its next listing waits, as a far end slow to answer does
+    /// (`Memory::stall_listing`).
+    stalled: Option<Arc<Barrier>>,
 }
 
 /// The location; cloned, the same one.
@@ -133,12 +136,26 @@ impl Memory {
     pub fn tell_finished(&self) {
         self.held().tells_finished = true;
     }
+
+    /// Its next listing meets `stall` as it begins and waits there again
+    /// before it answers, as a far end slow to answer does: whoever holds
+    /// the other side knows the listing began, and says when it answers.
+    pub fn stall_listing(&self, stall: Arc<Barrier>) {
+        self.held().stalled = Some(stall);
+    }
 }
 
 impl ClaimSite for Memory {
     type Stamp = u64;
 
     fn listed(&self) -> Result<Vec<Listed<u64>>> {
+        // A stalled listing waits with nothing locked, as a far end's
+        // answer is awaited.
+        let stalled = self.0.locked().stalled.take();
+        if let Some(stall) = stalled {
+            stall.wait();
+            stall.wait();
+        }
         let mut held = self.held();
         held.listings += 1;
         Ok(held

@@ -55,9 +55,9 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         refused: bool,
     ) -> Result<()> {
         let dropped = claim_of(claimed)
-            .map(|claim| claim.dropped.to_string())
+            .map(|claim| claim.dropped)
             .ok_or_else(|| TransportError::permanent(format!("{claimed} is not a claimed name")))?;
-        let why = match site.restore(claimed, &dropped) {
+        let why = match site.restore(claimed, dropped) {
             Ok(Restore::Back) => {
                 if refused {
                     self.remember(site, dropped);
@@ -82,31 +82,43 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
 
     /// Every held artifact whose dropped name is free returned under it,
     /// each refused one remembered; every one gone from under its claimed
-    /// name forgotten. Nothing held costs one lock.
+    /// name forgotten. Nothing held costs one lock. The far end is asked
+    /// with the lock let go, so nothing waits on it under the lock; one held
+    /// is shown held until it is back.
     pub fn settle<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) {
-        let mut held = self.inner.held.locked();
-        held.retain(|claimed, file| {
-            let Some(claim) = claim_of(claimed) else {
-                return false;
-            };
-            match site.restore(claimed, claim.dropped) {
-                Ok(Restore::Back) => {
-                    if file.refused {
-                        self.remember(site, claim.dropped.to_string());
+        let held: Vec<(String, bool)> = self
+            .inner
+            .held
+            .locked()
+            .iter()
+            .map(|(claimed, file)| (claimed.clone(), file.refused))
+            .collect();
+        for (claimed, refused) in held {
+            let kept =
+                claim_of(&claimed).and_then(|claim| match site.restore(&claimed, claim.dropped) {
+                    Ok(Restore::Back) => {
+                        if refused {
+                            self.remember(site, claim.dropped);
+                        }
+                        None
                     }
-                    false
+                    Ok(Restore::Gone) => None,
+                    Ok(Restore::Kept(why)) => Some(held_because(&why, &claimed)),
+                    Err(failed) => Some(held_because(&failed.message, &claimed)),
+                });
+            let mut now = self.inner.held.locked();
+            match kept {
+                // Back, gone, or never a claimed name: no longer held.
+                None => {
+                    now.remove(&claimed);
                 }
-                Ok(Restore::Gone) => false,
-                Ok(Restore::Kept(why)) => {
-                    file.why = held_because(&why, claimed);
-                    true
-                }
-                Err(failed) => {
-                    file.why = held_because(&failed.message, claimed);
-                    true
+                Some(why) => {
+                    if let Some(file) = now.get_mut(&claimed) {
+                        file.why = why;
+                    }
                 }
             }
-        });
+        }
     }
 
     /// What is held now, by claimed name.
@@ -137,9 +149,9 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     }
 
     /// `dropped` remembered as refused, as it lies now.
-    fn remember<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P, dropped: String) {
-        if let Ok(Some(stamp)) = site.stamp(&dropped) {
-            self.inner.refused.remember(dropped, stamp);
+    fn remember<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P, dropped: &str) {
+        if let Ok(Some(stamp)) = site.stamp(dropped) {
+            self.inner.refused.remember(dropped.to_owned(), stamp);
         }
     }
 }

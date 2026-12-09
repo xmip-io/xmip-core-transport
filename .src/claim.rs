@@ -280,6 +280,50 @@ mod tests {
     }
 
     #[test]
+    fn a_take_waiting_at_the_far_end_never_holds_up_what_is_heard() {
+        use crate::waiting::Heard;
+        use std::sync::{Arc, Barrier, mpsc};
+        use std::time::Duration;
+        let site = Memory::default();
+        site.drop_file("whole.edi", b"ISA");
+        let stall = Arc::new(Barrier::new(2));
+        site.stall_listing(Arc::clone(&stall));
+        let claims = claiming(0);
+        let (said, answered) = mpsc::channel();
+        let taken = std::thread::scope(|scope| {
+            let taking = scope.spawn(|| claims.take(&site, usize::MAX));
+            // The take waits at the far end for its listing.
+            stall.wait();
+            let hearing = &claims;
+            scope.spawn(move || {
+                hearing.heard(&[
+                    Heard::Finished("whole.edi".to_string()),
+                    Heard::Finished("late.edi".to_string()),
+                ]);
+                said.send(()).expect("the test waits for it");
+            });
+            // Heard at once, the take still waiting. The second bounds only
+            // a take that holds it up, which then fails here, never hangs.
+            let heard = answered.recv_timeout(Duration::from_secs(1));
+            stall.wait();
+            let taken = taking.join().expect("a take").expect("listed");
+            assert_matches!(heard, Ok(()), "heard while the take waits at the far end");
+            taken
+        });
+        // What was heard meanwhile counts: the take finds it heard finished,
+        // and what its listing did not find is kept for the next one.
+        let dropped = |taken: Vec<Taken>| -> Vec<String> {
+            taken.into_iter().map(|one| one.dropped).collect()
+        };
+        assert_eq!(dropped(taken), ["whole.edi"]);
+        site.drop_file("late.edi", b"ISA");
+        assert_eq!(
+            dropped(claims.take(&site, usize::MAX).expect("listed")),
+            ["late.edi"]
+        );
+    }
+
+    #[test]
     fn a_listing_without_stamps_asks_each_stamp_once_as_needed_and_a_change_still_waits() {
         let site = Memory::default();
         site.name_only();

@@ -71,8 +71,9 @@ impl Pinned {
     /// naming both; where the file could not be read or written.
     #[expect(
         clippy::significant_drop_tightening,
-        reason = "the lock spans the check, the file's read and the append, so two first \
-                  contacts with one name never pin two keys"
+        reason = "the lock spans the check, the file's read, the append and its sync, so two \
+                  first contacts with one name never pin two keys; the file is read and \
+                  written only at first contact, and a later one holds the lock for a lookup"
     )]
     pub fn hold(&self, name: &str, fingerprint: &str) -> Result<()> {
         let mut held = self.held.locked();
