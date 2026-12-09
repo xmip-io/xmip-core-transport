@@ -159,11 +159,18 @@ impl<S: Pooled, K: Ord> Pool<S, K> {
     /// otherwise keep its session for good, and until 2026-09-29 the
     /// System Tests' nodes kept one such socket a round, in `CLOSE_WAIT`,
     /// until the machine was out of ephemeral ports.
+    ///
+    /// The sessions are taken out under the lock and dropped after it is
+    /// let go: a session's drop may say goodbye on the wire — a SECS/GEM
+    /// host's `Separate.req` — and until 2026-12-09 every other call on the
+    /// pool waited for it.
     fn let_go_unusable(&self) {
+        let mut unusable = Vec::new();
         self.all().retain(|_, kept| {
-            kept.retain_mut(Pooled::usable);
+            unusable.extend(kept.extract_if(.., |session| !session.usable()));
             !kept.is_empty()
         });
+        drop(unusable);
     }
 
     /// A kept session for `key` that can still carry an exchange; the ones
@@ -440,5 +447,67 @@ mod tests {
         let mut holding = Subscribed(vec![3, 2, 1], true);
         assert_eq!(delivered(&mut holding, 2, next).expect("two"), [1, 2]);
         assert_eq!(delivered(&mut holding, 2, next).expect("the rest"), [3]);
+    }
+
+    #[test]
+    fn a_session_let_go_with_a_slow_goodbye_never_holds_up_another_call() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Barrier, mpsc};
+        /// A session whose far end hung up, and whose drop says goodbye on
+        /// the wire, as a SECS/GEM host's `Separate.req` does: this one
+        /// waits until the test lets it go.
+        struct Parting {
+            open: Arc<AtomicBool>,
+            goodbye: Option<Arc<Barrier>>,
+        }
+        impl Pooled for Parting {
+            fn usable(&mut self) -> bool {
+                self.open.load(Ordering::SeqCst)
+            }
+        }
+        impl Drop for Parting {
+            fn drop(&mut self) {
+                if let Some(goodbye) = self.goodbye.take() {
+                    goodbye.wait();
+                    goodbye.wait();
+                }
+            }
+        }
+        let open = Arc::new(AtomicBool::new(true));
+        let goodbye = Arc::new(Barrier::new(2));
+        let parting = Parting {
+            open: Arc::clone(&open),
+            goodbye: Some(Arc::clone(&goodbye)),
+        };
+        let pool: Pool<Parting, u8> = Pool::new();
+        pool.exchange(&1, move || Ok(parting), |_| Ok(()))
+            .expect("kept");
+        open.store(false, Ordering::SeqCst);
+        let (said, answered) = mpsc::channel();
+        std::thread::scope(|scope| {
+            // A new far end: the session that can no longer carry one is
+            // let go before the new one opens, and says its goodbye.
+            let opening = scope.spawn(|| {
+                let fresh = || {
+                    Ok(Parting {
+                        open: Arc::new(AtomicBool::new(true)),
+                        goodbye: None,
+                    })
+                };
+                pool.exchange(&2, fresh, |_| Ok(()))
+            });
+            goodbye.wait();
+            let asking = &pool;
+            scope.spawn(move || {
+                let none = asking.kept(&3, "none kept", |_| Ok(()));
+                said.send(none.is_err()).expect("the test waits for it");
+            });
+            // Answered at once, the goodbye still going. The second bounds
+            // only a call held up by it, which then fails here, never hangs.
+            let heard = answered.recv_timeout(Duration::from_secs(1));
+            goodbye.wait();
+            opening.join().expect("an exchange").expect("opened");
+            assert_matches!(heard, Ok(true), "answered while a session says goodbye");
+        });
     }
 }
