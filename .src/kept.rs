@@ -159,7 +159,7 @@ pub fn held_across_receives(
         // A receive that found nothing within its timeout is not an error
         // (`Transport::receive`), but a few in a row is a receiver deaf to
         // what was sent.
-        let mut arrived = Vec::new();
+        let mut arrived = Vec::with_capacity(rounds);
         let mut empty = 0usize;
         while arrived.len() < rounds {
             let taken = receiver.receive().expect("received");

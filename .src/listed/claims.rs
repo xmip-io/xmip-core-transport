@@ -140,7 +140,8 @@ impl Claims {
             self.inner
                 .refused
                 .sift(found, |(name, _)| name, |(_, stamp)| Some(stamp.clone()));
-        let mut won = Vec::new();
+        // At most one arrival a name found, and never more than `most`.
+        let mut won = Vec::with_capacity(found.len().min(most));
         for (name, stamp) in found {
             if won.len() >= most {
                 break;

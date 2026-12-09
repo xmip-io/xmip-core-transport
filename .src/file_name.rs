@@ -99,10 +99,11 @@ impl Naming {
             .rfind('/')
             .and_then(|at| path.split_at_checked(at.checked_add(1)?))
             .unwrap_or((own, path));
-        Ok(format!(
-            "{folder}{}",
-            self.file_name(outgoing, given, place)?
-        ))
+        // The name is the String returned: the folder goes before it, so
+        // nothing is built twice.
+        let mut placed = self.file_name(outgoing, given, place)?;
+        placed.insert_str(0, folder);
+        Ok(placed)
     }
 }
 

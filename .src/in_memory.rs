@@ -74,12 +74,11 @@ impl Objects {
     /// order, as a listing finds them.
     pub fn listed<'a>(
         &'a self,
-        bucket: &str,
+        bucket: &'a str,
         prefix: &'a str,
     ) -> impl Iterator<Item = Listed<'a>> + use<'a> {
-        let within = format!("{bucket}/");
         self.bytes.iter().filter_map(move |(held, bytes)| {
-            let name = held.strip_prefix(within.as_str())?;
+            let name = held.strip_prefix(bucket)?.strip_prefix('/')?;
             let stamp = self.stamps.get(held).copied().unwrap_or_default();
             name.starts_with(prefix)
                 .then_some((name, bytes.as_slice(), stamp))

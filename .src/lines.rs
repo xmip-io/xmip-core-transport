@@ -76,17 +76,18 @@ pub fn line(lines: &mut Lines) -> Result<Turn<(String, SocketAddr)>> {
     if read == 0 {
         return Ok(Turn::Closed);
     }
-    if line.trim_end() == "wait" {
+    // The line read is the one kept, its end trimmed where it lies.
+    line.truncate(line.trim_end().len());
+    if line == "wait" {
         let owed = Answer::held(lines.reader.get_ref().socket())?.busy(&lines.busy);
         OWED.with(|answers| answers.borrow_mut().push(owed));
-        return Ok(Turn::Taken((line.trim_end().to_string(), lines.peer)));
+        return Ok(Turn::Taken((line, lines.peer)));
     }
     lines
         .reader
         .get_mut()
         .write_all(b"ok\n")
         .map_err(|e| classify("answering", &e))?;
-    let line = line.trim_end().to_string();
     Ok(if line == "bye" {
         Turn::Last((line, lines.peer))
     } else {
