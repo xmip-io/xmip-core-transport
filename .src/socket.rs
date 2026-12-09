@@ -45,6 +45,10 @@ fn unbound(what: &str, bind: &str, error: &io::Error) -> TransportError {
 
 /// Accept one connection within `timeout`, with `timeout` on its reads and
 /// Nagle's algorithm off. `None` waits forever, which is what a listening Receive Location does.
+/// The peer handed back is the far end the connection is for: where a
+/// proxy the cluster trusts stands in front and says so by the PROXY
+/// protocol, the far end it names, read off the connection before anything
+/// else is (`net::fronted`, the node's trusted proxies; ADR-0078).
 ///
 /// The wait for the connection is bounded as well as the reads. It was not
 /// until 2026-09-20, and the cost was the System Tests' own test suite: a far
@@ -57,13 +61,15 @@ fn unbound(what: &str, bind: &str, error: &io::Error) -> TransportError {
 ///
 /// # Errors
 /// Where nothing connected within `timeout`, where the connection could not
-/// be accepted, or where the timeout could not be set.
+/// be accepted, where the timeout could not be set, or where a trusted
+/// proxy's word is not there.
 pub fn accept_tcp(
     listener: &TcpListener,
     timeout: Option<Duration>,
 ) -> Result<(TcpStream, SocketAddr)> {
-    let (stream, peer) = accept_within(listener, timeout, NOTHING_CONNECTED)?;
+    let (mut stream, peer) = accept_within(listener, timeout, NOTHING_CONNECTED)?;
     accepted(&stream, timeout)?;
+    let peer = net::fronted(&mut stream, peer)?;
     Ok((stream, peer))
 }
 
@@ -268,6 +274,13 @@ pub fn accept_within<A: Acceptor>(
 /// deadline (`net::connect`, the estate's one TCP connect). `None` waits
 /// as long as the operating system does.
 ///
+/// A crossing, reached within the infrastructure's proxy settings
+/// (`net::reach`; ADR-0078): through the proxy the node's settings route
+/// `target` through, its tunnel opened, so a technology's protocol and its
+/// TLS to the far end run inside it unchanged; directly where the settings
+/// name no proxy or let `target` past it. Every TCP technology dials here,
+/// so none reaches around the proxy.
+///
 /// The connect is bounded as well as the reads, for the reason
 /// [`accept_tcp`] is: an unbounded wait turns a failure into a hang, and a
 /// hang has no verdict. `TcpStream::connect` waits on the operating system's
@@ -276,9 +289,10 @@ pub fn accept_within<A: Acceptor>(
 ///
 /// # Errors
 /// Where the peer refused or could not be reached within `timeout` —
-/// retryable, as a connection refused is — or the target does not resolve.
+/// retryable, as a connection refused is — the target does not resolve,
+/// or the proxy is unreachable or refuses the tunnel, a refusal as one.
 pub fn connect_tcp(target: &str, timeout: Option<Duration>) -> Result<TcpStream> {
-    Ok(net::connect(target, timeout)?)
+    Ok(net::reach(target, timeout)?)
 }
 
 /// A connection as a buffered reader and a writer, so a protocol can read

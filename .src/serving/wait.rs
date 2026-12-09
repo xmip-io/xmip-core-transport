@@ -78,14 +78,18 @@ impl<'a> Wait<'a> {
         let mut spoke = ready.open.iter().position(|spoke| *spoke);
         if ready.listener {
             let nobody = socket::NOTHING_CONNECTED;
-            let (stream, peer) = socket::accept_within(self.listener, self.timeout, nobody)?;
-            let made = socket::accepted(&stream, self.timeout).and_then(|()| {
-                let within = Within::timed_by(stream, self.clock);
-                let deadline = within.deadline().clone();
-                opened(within, peer).map(|made| (made, deadline))
-            });
+            let (mut stream, peer) = socket::accept_within(self.listener, self.timeout, nobody)?;
+            // The far end the connection is for, where a trusted proxy in
+            // front says so (`net::fronted`; ADR-0078).
+            let made = socket::accepted(&stream, self.timeout)
+                .and_then(|()| Ok(net::fronted(&mut stream, peer)?))
+                .and_then(|fronted| {
+                    let within = Within::timed_by(stream, self.clock);
+                    let deadline = within.deadline().clone();
+                    opened(within, fronted).map(|made| (made, deadline, fronted))
+                });
             match made {
-                Ok((made, deadline)) => {
+                Ok((made, deadline, peer)) => {
                     if open.len() == MOST_KEPT {
                         open.remove(0);
                         spoke = spoke.and_then(|at| at.checked_sub(1));
