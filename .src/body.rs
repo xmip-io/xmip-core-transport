@@ -79,8 +79,8 @@ impl<F, R> fmt::Debug for Opened<F, R> {
 /// says the end with `None`. The first is asked for by the first read.
 pub struct Chunked<F> {
     next: F,
-    chunk: Vec<u8>,
-    at: usize,
+    /// The chunk being read, and how far.
+    chunk: Cursor<Vec<u8>>,
     ended: bool,
 }
 
@@ -93,8 +93,7 @@ where
 {
     Chunked {
         next,
-        chunk: Vec::new(),
-        at: 0,
+        chunk: Cursor::new(Vec::new()),
         ended: false,
     }
 }
@@ -107,27 +106,26 @@ where
         if buffer.is_empty() {
             return Ok(0);
         }
-        // An empty chunk is not the end: only `None` says that.
-        while self.at == self.chunk.len() {
-            if self.ended {
-                return Ok(0);
+        loop {
+            // The chunk's own cursor copies what it holds and keeps its
+            // place: no offset is counted here.
+            let read = self.chunk.read(buffer)?;
+            // An empty chunk is not the end: only `None` says that.
+            if read > 0 || self.ended {
+                return Ok(read);
             }
             let next = (self.next)().map_err(io::Error::other)?;
             self.ended = next.is_none();
-            self.chunk = next.unwrap_or_default();
-            self.at = 0;
+            self.chunk = Cursor::new(next.unwrap_or_default());
         }
-        let n = buffer.len().min(self.chunk.len() - self.at);
-        buffer[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
-        self.at += n;
-        Ok(n)
     }
 }
 
 impl<F> fmt::Debug for Chunked<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Chunked")
-            .field("left", &(self.chunk.len() - self.at))
+            .field("chunk", &self.chunk.get_ref().len())
+            .field("at", &self.chunk.position())
             .field("ended", &self.ended)
             .finish_non_exhaustive()
     }

@@ -325,18 +325,20 @@ impl<'a> Outgoing<'a> {
         // body reads it whole, and the read after it finds the end.
         let size = usize::try_from(self.length).map_or(size, |length| size.min(length.max(1)));
         let mut piece = vec![0u8; size];
-        let mut handed = 0u64;
+        let mut first = true;
         loop {
             let taken = fill(&mut reader, &mut piece)?;
-            if handed == 0 {
+            if first {
                 self.going()?;
             }
-            if taken > 0 || handed == 0 {
-                each(&piece[..taken])?;
+            if !taken.is_empty() || first {
+                each(taken)?;
             }
-            handed += taken as u64;
-            if taken < size {
-                return Ok(handed);
+            first = false;
+            // A piece comes back short only where the reader found the body
+            // ended at its length, so what was handed on is that length.
+            if taken.len() < size {
+                return Ok(self.length);
             }
         }
     }
@@ -424,7 +426,10 @@ mod tests {
         let short = Outgoing::new(9, || Ok(Box::new(&b"short"[..])));
         let refused = short.write_to(&mut Vec::new()).expect_err("short");
         assert!(!refused.retryable);
-        assert!(refused.message.contains("after 5 of its 9"), "{refused}");
+        assert!(
+            refused.message.contains("4 bytes short of its 9"),
+            "{refused}"
+        );
         let long = Outgoing::new(2, || Ok(Box::new(&b"longer"[..])));
         let refused = long.gather().expect_err("long");
         assert!(refused.message.contains("runs on past its 2"), "{refused}");

@@ -104,7 +104,7 @@ pub type Held<'a, F> = (F, &'a str, &'a str);
 /// sets is what is read. Never in a production build (ADR-0044).
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-pub struct Kept(std::sync::Mutex<std::collections::BTreeMap<String, Secret>>);
+pub struct Kept(std::sync::Mutex<std::collections::BTreeMap<String, (SecretKind, String)>>);
 
 #[cfg(any(test, feature = "test-support"))]
 #[expect(
@@ -112,15 +112,14 @@ pub struct Kept(std::sync::Mutex<std::collections::BTreeMap<String, Secret>>);
     reason = "test support: a name or value a test got wrong fails that test"
 )]
 impl Kept {
-    /// `value` set as the secret `name` of `kind`.
-    ///
-    /// # Panics
-    ///
-    /// Where `name` or `value` is not one: a test's own mistake.
+    /// `value` set as the secret `name` of `kind`: held as it is given, and
+    /// judged where it is read, as a secret read from Xmip Storage is. A
+    /// value not of its kind fails the read in words; a name that is no
+    /// secret name is never asked for, so it is never read. Until
+    /// 2026-12-09 it judged both here and panicked.
     pub fn set(&self, name: &str, kind: SecretKind, value: &str) {
-        let name = SecretName::new(name).expect("a secret name");
-        let secret = Secret::new(name.clone(), kind, value.as_bytes().to_vec()).expect("a secret");
-        self.0.locked().insert(name.to_string(), secret);
+        let held = (kind, value.to_owned());
+        self.0.locked().insert(name.to_owned(), held);
     }
 
     /// The secret `name`, read from here.
@@ -218,9 +217,13 @@ impl fmt::Debug for Kept {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Secrets for Kept {
+    /// The secret `name`, judged as it is read: permanent where the value
+    /// set is not of its kind.
     fn secret(&self, name: &SecretName) -> std::result::Result<Option<Secret>, xcore::Failure> {
-        let kept = self.0.locked();
-        Ok(kept.get(name.as_str()).cloned())
+        let held = self.0.locked().get(name.as_str()).cloned();
+        held.map(|(kind, value)| Secret::new(name.clone(), kind, value.into_bytes()))
+            .transpose()
+            .map_err(xcore::Failure::permanent)
     }
 }
 
@@ -267,6 +270,15 @@ mod tests {
                 .contains("is a password, and sftp presents a key"),
             "{wrong}"
         );
+    }
+
+    #[test]
+    fn a_value_not_of_its_kind_is_set_and_refused_for_good_where_it_is_read() {
+        let kept = Arc::new(Kept::default());
+        kept.set("partner-x", SecretKind::Password, "");
+        let refused = kept.secured("partner-x").secret().expect_err("empty");
+        assert!(!refused.retryable, "{refused}");
+        assert!(refused.message.contains("is no password"), "{refused}");
     }
 
     #[test]

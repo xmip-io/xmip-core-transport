@@ -67,9 +67,17 @@ pub fn together(
 fn counted(tally: &Mutex<Tally>, at: usize, verdict: Option<Verdict>) -> Result<()> {
     let (settle, verdicts) = {
         let mut tally = tally.locked();
-        tally.verdicts[at] = verdict;
-        tally.left -= 1;
-        if tally.left > 0 {
+        // `at` is a place `together` made, and each place is counted once:
+        // its drop guard is dismissed where its verdict is given. The place
+        // is there and one is left to count; the checked forms say so.
+        if let Some(place) = tally.verdicts.get_mut(at) {
+            *place = verdict;
+        }
+        let Some(left) = tally.left.checked_sub(1) else {
+            return Ok(());
+        };
+        tally.left = left;
+        if left > 0 {
             return Ok(());
         }
         (tally.settle.take(), std::mem::take(&mut tally.verdicts))

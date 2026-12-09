@@ -272,6 +272,38 @@ pub fn one_arrival<T>(mut arrivals: Vec<T>, did: &str) -> Result<T> {
     }
 }
 
+/// Each of `arrived` read, the first failed and the rest taken: what a
+/// receive's test does to prove a failed arrival comes again and the rest
+/// are consumed. Every one must defer its verdict. mssql, oracle, mariadb
+/// and postgresql each wrote it as `verdicts` until 2026-12-09.
+///
+/// # Errors
+/// Where one does not defer its verdict, a body could not be read, or the
+/// far end could not be told.
+#[cfg(any(test, feature = "test-support"))]
+pub fn first_failed(arrived: Vec<Arrived>) -> Result<Vec<Taken>> {
+    let mut taken = Vec::with_capacity(arrived.len());
+    for (index, one) in arrived.into_iter().enumerate() {
+        if !one.defers() {
+            return Err(crate::error::protocol_error(
+                "an arrival that does not defer its verdict",
+            ));
+        }
+        if index > 0 {
+            taken.push(one.taken()?);
+            continue;
+        }
+        let (origin_uri, mut body, acknowledgement) = one.into_parts();
+        let mut bytes = Vec::new();
+        body.read_to_end(&mut bytes)
+            .map_err(|error| classify("reading what arrived", &error))?;
+        drop(body);
+        acknowledgement.acknowledge(Verdict::Failed)?;
+        taken.push(Taken::new(origin_uri, bytes));
+    }
+    Ok(taken)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +397,25 @@ mod tests {
             .expect_err("broken");
         assert!(error.message.contains("the share went away"), "{error}");
         assert_eq!(*verdict.locked(), Some(Verdict::Failed));
+    }
+
+    #[test]
+    fn first_failed_reads_and_fails_the_first_and_takes_the_rest() {
+        let (first, failing) = told();
+        let (second, accepting) = told();
+        let taken = first_failed(vec![
+            Arrived::whole("q://one", b"a".to_vec(), failing),
+            Arrived::whole("q://two", b"b".to_vec(), accepting),
+        ])
+        .expect("read");
+        let read: Vec<_> = taken.iter().map(|one| one.bytes.as_slice()).collect();
+        assert_eq!(read, [&b"a"[..], &b"b"[..]]);
+        assert_eq!(*first.locked(), Some(Verdict::Failed));
+        assert_eq!(*second.locked(), Some(Verdict::Accepted));
+        let at_most_once = Acknowledgement::at_most_once("a datagram has nobody to answer");
+        let refused = first_failed(vec![Arrived::whole("udp://one", vec![1], at_most_once)])
+            .expect_err("not deferred");
+        assert!(refused.message.contains("does not defer"), "{refused}");
     }
 
     #[test]

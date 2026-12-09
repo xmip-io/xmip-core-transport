@@ -1,6 +1,6 @@
 //! Failure, and the one fact resilience needs from it.
 
-use std::io;
+use std::{fmt, io};
 
 xcore::declare_retryable_error!(
     /// A transport failure.
@@ -170,6 +170,27 @@ pub fn protocol_error(message: impl Into<String>) -> TransportError {
     TransportError::permanent(message)
 }
 
+/// `number` in the narrower type a frame or a field holds it in — a
+/// length in its prefix, a count, an offset, a size this machine
+/// addresses. One that does not fit is a [`protocol_error`] naming `what`
+/// and the number: never cut, never saturated, since a prefix that
+/// disagrees with the bytes after it is a broken frame.
+///
+/// # Errors
+/// Where `number` does not fit `T`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the number did not fit; the error names the \
+              number and what it is"
+)]
+pub fn fitting<T, N>(number: N, what: impl fmt::Display) -> Result<T>
+where
+    T: TryFrom<N>,
+    N: Copy + fmt::Display,
+{
+    T::try_from(number).map_err(|_| protocol_error(format!("{what}: {number}")))
+}
+
 /// A thread that panicked, as the failure of what it did: `context` and
 /// what its panic said — the text a `panic!` carries, a literal or a
 /// format — where it said one. Permanent: the same code panics again.
@@ -197,6 +218,16 @@ mod tests {
         let error = read_one(&[0x04, 0x05, 1]).expect_err("past the end");
         assert!(!error.retryable);
         assert!(error.message.contains("says 5 bytes"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_number_that_does_not_fit_is_refused_for_good_and_named() {
+        let fits: u16 = fitting(65_535usize, "a frame").expect("fits");
+        assert_eq!(fits, u16::MAX);
+        let refused =
+            fitting::<u16, _>(65_536usize, "a frame over its two-byte length").expect_err("over");
+        assert!(!refused.retryable);
+        assert_eq!(refused.message, "a frame over its two-byte length: 65536");
     }
 
     #[test]

@@ -219,6 +219,26 @@ pub fn fresh_name() -> String {
     )
 }
 
+/// A far end bound on this machine, the listener it serves on, and a near
+/// end that reaches it there: `end` makes each from the server it names,
+/// the far one from an ephemeral local port, the near one from the
+/// address `bind` reports. A timing program's two ends; db2, imap,
+/// mariadb, mssql, opc-ua, oracle and smb each wrote it as `ends` until
+/// 2026-12-09.
+///
+/// # Errors
+/// Where the far end could not bind.
+#[cfg(any(test, feature = "test-support"))]
+pub fn ends<T>(
+    end: impl Fn(&str) -> T,
+    bind: impl FnOnce(&T) -> Result<(std::net::TcpListener, String)>,
+) -> Result<(T, std::net::TcpListener, T)> {
+    let far = end("127.0.0.1:0");
+    let (listener, address) = bind(&far)?;
+    let near = end(&address);
+    Ok((far, listener, near))
+}
+
 /// Both ends of one exchange: `take` on a thread of its own, `give` on this
 /// one, and `unblock` when the giving failed, so the taker is released
 /// rather than waited on. Hands back what each end came to, for the caller
@@ -462,6 +482,15 @@ mod tests {
         assert_ne!(first, second);
         let process = format!("xmip-loopback-{}-", std::process::id());
         assert!(first.starts_with(&process) && second.starts_with(&process));
+    }
+
+    #[test]
+    fn ends_bind_the_far_end_and_aim_the_near_one_at_it() {
+        let bind = |server: &String| crate::socket::bind_tcp(server);
+        let (far, listener, near) = ends(str::to_owned, bind).expect("bound");
+        assert_eq!(far, "127.0.0.1:0");
+        let bound = listener.local_addr().expect("its address");
+        assert_eq!(near, bound.to_string());
     }
 
     #[test]

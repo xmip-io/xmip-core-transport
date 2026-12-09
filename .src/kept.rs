@@ -160,10 +160,15 @@ pub fn held_across_receives(
         // (`Transport::receive`), but a few in a row is a receiver deaf to
         // what was sent.
         let mut arrived = Vec::new();
-        let mut empty = 0;
+        let mut empty = 0usize;
         while arrived.len() < rounds {
             let taken = receiver.receive().expect("received");
-            empty = if taken.is_empty() { empty + 1 } else { 0 };
+            empty = if taken.is_empty() {
+                // Held under three by the assert below.
+                empty.checked_add(1).expect("fewer than three in a row")
+            } else {
+                0
+            };
             assert!(empty < 3, "receives with nothing, after {arrived:?}");
             for one in taken {
                 arrived.push(one.taken().expect("accepted").bytes);

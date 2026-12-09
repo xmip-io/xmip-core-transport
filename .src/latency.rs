@@ -57,8 +57,10 @@ impl TcpControl {
             while far.read_exact(&mut byte).is_ok() {
                 let now = Instant::now();
                 let stamps = stamps.locked();
+                // Stamped before its byte was written, so never after `now`:
+                // the monotonic clock leaves nothing to saturate.
                 if let Some(sent) = stamps.get(taken.len()) {
-                    taken.push(now - *sent);
+                    taken.push(now.saturating_duration_since(*sent));
                 }
             }
             taken

@@ -272,7 +272,10 @@ impl<C: Open> Serving<C> {
             else {
                 continue;
             };
-            let connection = &mut open[at];
+            // `at` was found in `open` just now: it is there.
+            let Some(connection) = open.get_mut(at) else {
+                continue;
+            };
             connection.deadline.begin(self.turn, timeout);
             let turned = exchange(&mut connection.open);
             connection.deadline.end();

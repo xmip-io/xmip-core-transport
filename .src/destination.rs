@@ -11,7 +11,7 @@
 //!
 //! The empty target is read here once, by [`named`]: every technology that
 //! takes it as what its Location configured — a topic, a queue, an object,
-//! a Party's endpoint — asks it, [`on_server`] among them.
+//! a Party's endpoint — asks it, [`on_server`] and [`under`] among them.
 
 use net::Target;
 
@@ -26,6 +26,14 @@ pub const OWN: &str = "";
 #[must_use]
 pub fn named(target: &str) -> Option<&str> {
     (target != OWN).then_some(target)
+}
+
+/// The destination `target` names under one of `schemes`, the path after
+/// its authority; `None` where it is under none of them or names no path,
+/// and the send goes where the Location is configured to.
+#[must_use]
+pub fn under<'a>(schemes: &[&str], target: &'a str) -> Option<&'a str> {
+    Target::under(schemes, target).and_then(|read| named(read.path()))
 }
 
 /// Where a send to `target` goes, as `(server, destination)`, on a
@@ -60,7 +68,7 @@ mod tests {
     const SCHEMES: &[&str] = &["broker"];
     const OWN_SERVER: (&str, &str) = ("host:1", "orders");
 
-    fn under(target: &str) -> (&str, &str) {
+    fn on_broker(target: &str) -> (&str, &str) {
         on_server(target, Target::under(SCHEMES, target), OWN_SERVER)
     }
 
@@ -77,16 +85,19 @@ mod tests {
 
     #[test]
     fn the_empty_target_is_the_configured_destination_on_the_configured_server() {
-        assert_eq!(under(OWN), OWN_SERVER);
+        assert_eq!(on_broker(OWN), OWN_SERVER);
         let bare = on_server(OWN, Target::naming_server(SCHEMES, OWN), OWN_SERVER);
         assert_eq!(bare, OWN_SERVER);
     }
 
     #[test]
     fn a_target_naming_another_wins() {
-        assert_eq!(under("invoices"), ("host:1", "invoices"));
-        assert_eq!(under("BROKER://other:2"), ("other:2", "orders"));
-        assert_eq!(under("broker://other:2/invoices"), ("other:2", "invoices"));
+        assert_eq!(on_broker("invoices"), ("host:1", "invoices"));
+        assert_eq!(on_broker("BROKER://other:2"), ("other:2", "orders"));
+        assert_eq!(
+            on_broker("broker://other:2/invoices"),
+            ("other:2", "invoices")
+        );
         let bare = "other:2/invoices";
         let read = on_server(bare, Target::naming_server(SCHEMES, bare), OWN_SERVER);
         assert_eq!(read, ("other:2", "invoices"));
@@ -96,6 +107,14 @@ mod tests {
     fn the_address_without_its_scheme_is_a_destination_alone() {
         // What the runtime named until 2026-11-10, and why a Send Location
         // names `OWN` instead: `host:1` reads as a destination of that name.
-        assert_eq!(under("host:1"), ("host:1", "host:1"));
+        assert_eq!(on_broker("host:1"), ("host:1", "host:1"));
+    }
+
+    #[test]
+    fn a_destination_under_the_schemes_is_the_path_after_the_authority() {
+        assert_eq!(under(SCHEMES, "BROKER://bus/0x01/0x0c"), Some("0x01/0x0c"));
+        assert_eq!(under(SCHEMES, "broker://bus"), None, "no path names none");
+        assert_eq!(under(SCHEMES, "other://bus/invoices"), None);
+        assert_eq!(under(SCHEMES, OWN), None);
     }
 }
