@@ -2,10 +2,11 @@
 //! [`SqlTransport`], over each technology's [`Wire`] — its dialect, its
 //! client and its far end — and the settings every SQL Location declares
 //! ([`declared`]); where a send target puts its row; the one fixed table a
-//! session answers `SELECT` from; and what the payload column holds, as a
-//! Location declares it. What a receive does with the rows its query read
-//! — each an arrival, consumed by the Location's `accept` statement after
-//! its cycle — is [`accept`].
+//! far end's session answers `SELECT` from, what it reports the client did
+//! ([`Event`]) and how it answers ([`Answer`]); and what the payload column
+//! holds, as a Location declares it. What a receive does with the rows its
+//! query read — each an arrival, consumed by the Location's `accept`
+//! statement after its cycle — is [`accept`].
 //!
 //! SQL itself — the dialect, the INSERT written and taken apart, a
 //! literal, a statement's verb — is `xmip-core-library-sql`'s, one copy
@@ -224,6 +225,43 @@ pub trait Inserted {
     fn inserted(self) -> Option<Taken>;
 }
 
+/// What the client did, as a far end's session reports it: the same for
+/// every technology's far end. SQL Server, Oracle Database and Db2 each
+/// wrote it until 2026-12-09.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The client ran a SELECT; here it is.
+    Selected(String),
+    /// The client inserted one value; here is the Stream.
+    Inserted(Taken),
+    /// The client ran something else; here it is.
+    Executed(String),
+}
+
+impl Inserted for Event {
+    fn inserted(self) -> Option<Taken> {
+        match self {
+            Self::Inserted(arrived) => Some(arrived),
+            Self::Selected(_) | Self::Executed(_) => None,
+        }
+    }
+}
+
+/// How a far end's session answers a statement: rows; done; or refused, in
+/// its technology's own terms, a `Refusal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer<Refusal> {
+    /// These columns and rows.
+    Rows {
+        columns: Vec<String>,
+        rows: Rows<String>,
+    },
+    /// Done, this many rows touched.
+    Complete(u64),
+    /// Refused.
+    Error(Refusal),
+}
+
 /// The next value the client inserts, or `None` when it closed; every
 /// other event `next` reports is answered on the way and passed over.
 ///
@@ -249,20 +287,6 @@ mod tests {
     use ::sql::TSQL;
 
     const SCHEMES: &[&str] = &["example", "alias"];
-
-    enum Event {
-        Selected,
-        Inserted(Taken),
-    }
-
-    impl Inserted for Event {
-        fn inserted(self) -> Option<Taken> {
-            match self {
-                Self::Inserted(arrived) => Some(arrived),
-                Self::Selected => None,
-            }
-        }
-    }
 
     #[test]
     fn a_binary_column_takes_every_stream_as_bytes_even_utf8() {
@@ -372,7 +396,8 @@ mod tests {
         let mut events = vec![
             None,
             Some(Event::Inserted(Taken::new("sql://one", b"row"))),
-            Some(Event::Selected),
+            Some(Event::Executed("DELETE FROM inbox".to_string())),
+            Some(Event::Selected("SELECT 1".to_string())),
         ];
         let mut next = || Ok(events.pop().flatten());
         let first = next_insert(&mut next).expect("insert").expect("one");
