@@ -54,26 +54,6 @@ impl Taken {
         self.observing(name, value)
     }
 
-    /// [`Taken::observing_peer`], under its earlier name.
-    #[must_use]
-    #[expect(
-        clippy::wrong_self_convention,
-        reason = "removed once the leaves call observing_peer"
-    )]
-    pub fn from_peer(self, peer: SocketAddr) -> Self {
-        self.observing_peer(peer)
-    }
-
-    /// [`Taken::observing_peer_mac`], under its earlier name.
-    #[must_use]
-    #[expect(
-        clippy::wrong_self_convention,
-        reason = "removed once the leaves call observing_peer"
-    )]
-    pub fn from_peer_mac(self, mac: &impl ToString) -> Self {
-        self.observing_peer_mac(mac)
-    }
-
     /// What was observed under `name`, the first where it came twice.
     #[must_use]
     pub fn observation(&self, name: &str) -> Option<&str> {
