@@ -178,6 +178,7 @@ pub fn received_as(name: Option<&str>) -> context::MessageContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xcore::settings::given;
 
     const ID: &str = "0199f0a1-7c2e-7000-8000-000000000001";
 
@@ -228,12 +229,9 @@ mod tests {
             technology: "xmip-core-transport-example",
             settings: &[PATTERN],
         };
-        let given = [(
-            PATTERN.name.to_string(),
-            xcore::settings::Given::Text("o-{message}.edi".to_string()),
-        )];
+        let given = [given(PATTERN.name, "o-{message}.edi")];
         let declared = DECLARED;
-        assert_eq!(declared.problems(), Vec::<String>::new());
+        declared.assert_sound();
         let read = declared.read(Applies::Send, &given).expect("read");
         assert_eq!(Naming::read(&read), Naming::by("o-{message}.edi"));
         let none = declared.read(Applies::Send, &[]).expect("read");

@@ -308,27 +308,26 @@ mod tests {
 
     #[test]
     fn the_column_is_read_from_its_two_settings() {
-        use xcore::settings::{Given, Settings};
+        use xcore::settings::{Given, Settings, given};
         const DECLARED: &Settings = &Settings {
             technology: "xmip-core-transport-example",
             settings: &[COLUMN, ENCODING],
         };
-        assert_eq!(DECLARED.problems(), Vec::<String>::new());
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
-        let column = |given: &[(String, Given)]| {
-            let read = DECLARED.read(Applies::Send, given).expect("read");
+        DECLARED.assert_sound();
+        let column = |settings: &[(String, Given)]| {
+            let read = DECLARED.read(Applies::Send, settings).expect("read");
             Column::configured(&read).expect("configured")
         };
         assert_eq!(column(&[]), Column::Binary);
-        assert_eq!(column(&[text("column", "text")]), Column::Text(Form::Utf8));
+        assert_eq!(column(&[given("column", "text")]), Column::Text(Form::Utf8));
         assert_eq!(
-            column(&[text("column", "text"), text("encoding", "utf-16be")]),
+            column(&[given("column", "text"), given("encoding", "utf-16be")]),
             Column::Text(Form::Utf16Be)
         );
-        assert_eq!(column(&[text("encoding", "utf-16be")]), Column::Binary);
+        assert_eq!(column(&[given("encoding", "utf-16be")]), Column::Binary);
         assert!(
             DECLARED
-                .read(Applies::Send, &[text("encoding", "latin-1")])
+                .read(Applies::Send, &[given("encoding", "latin-1")])
                 .is_err()
         );
     }
