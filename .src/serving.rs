@@ -58,6 +58,7 @@ use xcore::lock::Locked;
 use xcore::{Clock, SystemClock};
 
 use crate::answer::{Busy, Freed};
+use crate::configured::KeptEnd;
 use crate::deadline::{Deadline, Within};
 use crate::error::Result;
 use crate::kept::Kept;
@@ -158,19 +159,21 @@ impl<C: Open> Serving<C> {
     }
 
     /// Each caller's turn counted on `clock`, the node's: what a
-    /// technology's `Configured::timed_by` hands its serving wait.
+    /// technology's `Configured::timed_by` hands its serving wait
+    /// ([`KeptEnd::time_by`]).
     #[must_use]
     pub fn timed_by(mut self, clock: &Arc<dyn Clock>) -> Self {
-        self.clock = Arc::clone(clock);
+        self.time_by(clock);
         self
     }
 
     /// Each caller's turn taking at most `turn`, every read of it waiting
     /// only what is left: the node's `[tuning] receive_turn`, handed in as
-    /// the runtime builds the transport (`Configured::turning_within`).
+    /// the runtime builds the transport (`Configured::turning_within`,
+    /// [`KeptEnd::turn_within`]).
     #[must_use]
-    pub const fn turning_within(mut self, turn: Duration) -> Self {
-        self.turn = turn;
+    pub fn turning_within(mut self, turn: Duration) -> Self {
+        self.turn_within(turn);
         self
     }
 
@@ -312,6 +315,22 @@ impl<C: Open> Default for Serving<C> {
 impl<C: Open> Clone for Serving<C> {
     fn clone(&self) -> Self {
         Self::new().turning_within(self.turn).timed_by(&self.clock)
+    }
+}
+
+/// What a technology serving its callers through this keeps for its
+/// Receive Location (`Configured::KEPT`).
+impl<C: Open> KeptEnd for Serving<C> {
+    fn turn_within(&mut self, turn: Duration) {
+        self.turn = turn;
+    }
+
+    fn time_by(&mut self, clock: &Arc<dyn Clock>) {
+        self.clock = Arc::clone(clock);
+    }
+
+    fn bound_by(&self, bind: &dyn Fn() -> Result<(TcpListener, String)>) -> Result<&str> {
+        self.bound(bind)
     }
 }
 
