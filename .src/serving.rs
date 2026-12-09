@@ -236,6 +236,10 @@ impl<C: Open> Serving<C> {
     /// Where nothing is bound ([`Kept::listener`]), the listener could not
     /// be waited on or accepted from, or nothing arrived within `timeout`
     /// (retryable).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the kept connections are this receive's until it returns"
+    )]
     pub fn next<T>(
         &self,
         timeout: Option<Duration>,
@@ -251,6 +255,9 @@ impl<C: Open> Serving<C> {
             }
             Ok(made)
         };
+        // The receive holds the kept connections while it waits on them:
+        // the wait accepts a new peer into them, and a second receive waits
+        // its turn, as the runtime asks one at a time.
         let mut open = self.open.locked();
         let waiting = Wait::new(listener, freed, &self.turned, &self.clock, timeout);
         loop {
@@ -333,10 +340,9 @@ mod tests {
         broken.send(&[0xff, b'\n']);
         // The good caller calls once the broken one was let go, so the
         // broken turn is the first the receive takes.
-        let after = address.clone();
         let callers = std::thread::spawn(move || {
             let let_go = broken.heard();
-            let mut good = Peer::to(&after);
+            let mut good = Peer::to(&address);
             good.say("fine");
             (let_go, good.heard())
         });
@@ -532,7 +538,12 @@ mod tests {
             .expect("the steady caller")
             .expect("all said");
         assert_eq!(steady.heard(), "ok\n");
-        assert_eq!(serving.clone().turn(), Duration::from_secs(2), "kept");
+        let copy = serving.clone();
+        assert_eq!(
+            (copy.turn(), serving.turn()),
+            (Duration::from_secs(2), Duration::from_secs(2)),
+            "kept"
+        );
     }
 
     #[test]

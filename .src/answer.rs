@@ -210,10 +210,11 @@ impl Answer {
 
 impl Drop for Answer {
     /// Let go unanswered: the connection is shut, so its peer is not left
-    /// waiting, and sends again.
+    /// waiting, and sends again. A shut that fails finds the connection
+    /// gone already, which is what it was for. Nothing waits here: a
+    /// `TcpStream` buffers nothing to flush.
     fn drop(&mut self) {
         if !self.answered {
-            drop(self.connection.flush());
             drop(self.connection.shutdown(Shutdown::Both));
             self.free();
         }
@@ -343,8 +344,8 @@ mod tests {
 
     #[test]
     fn a_datagram_answer_goes_back_to_its_sender() {
-        let receiving = std::net::UdpSocket::bind("127.0.0.1:0").expect("bound");
-        let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("bound");
+        let receiving = UdpSocket::bind("127.0.0.1:0").expect("bound");
+        let sender = UdpSocket::bind("127.0.0.1:0").expect("bound");
         sender.set_read_timeout(WAIT).expect("timeout");
         let to = sender.local_addr().expect("address");
         Datagram::to(&receiving, to)

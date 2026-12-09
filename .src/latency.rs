@@ -12,6 +12,10 @@
 //! milliseconds does. A transport's send or receive against its far end is
 //! held by `xcore::latency::Rounds`, its processor time too. Compiled for
 //! tests only, as [`crate::payload`].
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

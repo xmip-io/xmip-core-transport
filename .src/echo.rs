@@ -2,6 +2,10 @@
 //! it ([`crate::pool`]): what the pool's tests and the module's timing
 //! program (`tests/measured`) both drive. Compiled for tests only, as
 //! [`crate::payload`].
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

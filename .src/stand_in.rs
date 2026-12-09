@@ -52,6 +52,10 @@ impl Formed for Frame {
     /// # Panics
     ///
     /// Where the frame has no form in [`FORMS`]: a frame added without one.
+    #[expect(
+        clippy::expect_used,
+        reason = "test support: a frame added without a form fails the test that asks for it"
+    )]
     fn forms(self) -> &'static [Form] {
         let at = FORMS
             .iter()

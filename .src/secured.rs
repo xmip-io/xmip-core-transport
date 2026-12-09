@@ -107,6 +107,10 @@ pub type Held<'a, F> = (F, &'a str, &'a str);
 pub struct Kept(std::sync::Mutex<std::collections::BTreeMap<String, Secret>>);
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test support: a name or value a test got wrong fails that test"
+)]
 impl Kept {
     /// `value` set as the secret `name` of `kind`.
     ///

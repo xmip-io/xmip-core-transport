@@ -46,6 +46,10 @@ impl Made {
     /// Never: made bytes are read and digested in memory, which fails
     /// nothing.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "made bytes are read in memory, which fails nothing"
+    )]
     pub fn digest(length: u64) -> (u64, [u8; 32]) {
         let mut digested = Digested::default();
         io::copy(&mut Self::of(length), &mut digested).expect("made bytes are read whole");

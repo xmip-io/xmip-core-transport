@@ -52,9 +52,12 @@ pub fn together(
         });
         let each = Arc::clone(&each);
         Acknowledgement::deferred(move |verdict| {
+            // Counted whatever `each` came to: a failed one still has its
+            // verdict.
             let told = each(at, verdict);
             let tally = DropGuard::dismiss(place);
-            told.and(counted(&tally, at, Some(verdict)))
+            let settled = counted(&tally, at, Some(verdict));
+            told.and(settled)
         })
     })
 }
@@ -92,7 +95,7 @@ mod tests {
                 Ok(())
             },
             move |verdicts| {
-                *into.lock().expect("lock") = Some(verdicts.to_vec());
+                *into.locked() = Some(verdicts.to_vec());
                 Ok(())
             },
         );
@@ -101,10 +104,10 @@ mod tests {
         let first = acknowledgements.pop().expect("one");
         first.acknowledge(Verdict::Accepted).expect("told");
         drop(dropped);
-        assert!(settled.lock().expect("lock").is_none(), "one still waits");
+        assert!(settled.locked().is_none(), "one still waits");
         last.acknowledge(Verdict::Failed).expect("settled");
         assert_eq!(
-            *settled.lock().expect("lock"),
+            *settled.locked(),
             Some(vec![Some(Verdict::Accepted), None, Some(Verdict::Failed)])
         );
         assert_eq!(told.load(Ordering::SeqCst), 2);

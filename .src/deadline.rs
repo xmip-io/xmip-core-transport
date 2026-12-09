@@ -155,7 +155,7 @@ impl Within {
     ///
     /// # Errors
     /// As a read: the turn passed, or the socket failed.
-    pub fn peek(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    pub fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
         self.bounded()?;
         self.stream.peek(buffer).map_err(|e| self.past(e))
     }
@@ -179,13 +179,16 @@ impl Within {
             }
             None => None,
         };
-        match shortened {
-            Some(left) => self.stream.set_read_timeout(Some(left))?,
-            None if turning.shortened => self.stream.set_read_timeout(wait)?,
-            None => {}
-        }
+        let put_back = turning.shortened;
         turning.shortened = shortened.is_some();
-        Ok(())
+        drop(turning);
+        // Set with the lock let go: a set that fails fails the read, and
+        // the caller's connection with it.
+        match shortened {
+            Some(left) => self.stream.set_read_timeout(Some(left)),
+            None if put_back => self.stream.set_read_timeout(wait),
+            None => Ok(()),
+        }
     }
 
     /// `error`, said as the turn's end where the read waited out what was
@@ -197,13 +200,15 @@ impl Within {
             return error;
         }
         let mut turning = self.deadline.turning.locked();
-        match turning.until {
+        let span = match turning.until {
             Some((_, span)) if turning.shortened => {
                 turning.until = Some((self.deadline.clock.monotonic_nanos(), span));
-                passed(span)
+                Some(span)
             }
-            _ => error,
-        }
+            _ => None,
+        };
+        drop(turning);
+        span.map_or(error, passed)
     }
 }
 

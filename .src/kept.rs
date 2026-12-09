@@ -139,6 +139,10 @@ impl<L> fmt::Debug for Kept<L> {
 /// # Panics
 /// Where a send or a receive failed, or what arrived is not what was sent.
 #[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test support: a receiver that fails the hold fails the test that held it"
+)]
 pub fn held_across_receives(
     receiver: &(impl crate::Transport + ?Sized),
     address: &str,

@@ -2,6 +2,10 @@
 //! ([`crate::serving`]), and the peer that speaks it: what the serving
 //! tests and the module's timing program (`tests/measured`) both drive.
 //! Compiled for tests only, as [`crate::payload`].
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -11,7 +15,7 @@ use std::time::Duration;
 
 use crate::answer::{Answer, Busy};
 use crate::deadline::Within;
-use crate::error::{Result, classify};
+use crate::error::{Result, TransportError, classify};
 use crate::serving::{Open, Serving, Turn};
 use crate::socket;
 
@@ -95,17 +99,17 @@ pub fn line(lines: &mut Lines) -> Result<Turn<(String, SocketAddr)>> {
 ///
 /// # Errors
 ///
-/// A peer the socket cannot name.
-///
-/// # Panics
-///
-/// Where the socket names another peer than the one accepted.
+/// A peer the socket cannot name, or names other than the one accepted.
 pub fn opened(stream: Within, accepted: SocketAddr) -> Result<Lines> {
     let peer = stream
         .socket()
         .peer_addr()
         .map_err(|e| classify("reading the peer", &e))?;
-    assert_eq!(peer, accepted);
+    if peer != accepted {
+        return Err(TransportError::permanent(format!(
+            "the socket names {peer}, where {accepted} was accepted"
+        )));
+    }
     Ok(Lines {
         reader: BufReader::new(stream),
         peer,
@@ -198,7 +202,9 @@ pub fn serving() -> (Serving<Lines>, String) {
     // Bound before any peer, as a Receive Location's open binds it.
     let address = serving.bound(bind).expect("bound").to_string();
     assert_eq!(serving.address(), Some(address.as_str()));
-    let again = serving.bound(|| panic!("bound twice")).expect("kept");
+    let again = serving
+        .bound(|| Err(TransportError::permanent("bound twice")))
+        .expect("kept");
     assert_eq!(again, address);
     assert_eq!(binds.load(Ordering::SeqCst), 1);
     (serving, address)

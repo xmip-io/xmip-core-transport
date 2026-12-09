@@ -37,9 +37,10 @@ use context::MessageContext;
 use crate::error::{Result, TransportError, classify};
 use reader::{fill, unread};
 
-/// The bytes a streamed body is written on in, as the standard library's
-/// own copy does.
-const PIECE: usize = 8 * 1024;
+/// The bytes a streamed body is written on in: a 100 KB file in two writes,
+/// where pieces of 8 KiB, as the standard library's own copy takes, made it
+/// thirteen (the 2026-12-09 performance hunt).
+const PIECE: usize = 64 * 1024;
 
 /// What opens a streamed body from its start.
 type Open<'a> = Box<dyn Fn() -> io::Result<Box<dyn Read + 'a>> + 'a>;
@@ -282,6 +283,22 @@ impl<'a> Outgoing<'a> {
         })
     }
 
+    /// The body written to `sink` as [`Outgoing::write_to`] writes it, and
+    /// `sink` flushed: a send whose far end reads the stream it is handed —
+    /// a TCP connection, a Unix domain socket, a named pipe, each of which
+    /// wrote these lines before 2026-12-09. How many bytes were written, its
+    /// length.
+    ///
+    /// # Errors
+    /// As [`Outgoing::write_to`], or `sink` refused the flush, judged as
+    /// [`classify`] judges it.
+    pub fn deliver_to<W: Write + ?Sized>(&self, sink: &mut W) -> Result<u64> {
+        let written = self.write_to(sink)?;
+        sink.flush()
+            .map_err(|failed| classify("flushing the body", &failed))?;
+        Ok(written)
+    }
+
     /// The body handed to `each` a piece of `size` bytes at a time as it is
     /// read — the last piece shorter, an empty body one empty piece — never
     /// whole: what a technology whose protocol writes in requests of its own
@@ -304,6 +321,9 @@ impl<'a> Outgoing<'a> {
             return Ok(self.length);
         }
         let mut reader = self.reader()?;
+        // No more room than the body takes: a piece the size of a short
+        // body reads it whole, and the read after it finds the end.
+        let size = usize::try_from(self.length).map_or(size, |length| size.min(length.max(1)));
         let mut piece = vec![0u8; size];
         let mut handed = 0u64;
         loop {
@@ -367,7 +387,7 @@ mod tests {
         let mut first = Vec::new();
         assert_eq!(
             outgoing.write_to(&mut first).expect("written"),
-            3 * 8192 + 17
+            3 * PIECE as u64 + 17
         );
         let mut again = Vec::new();
         outgoing.write_to(&mut again).expect("written again");
@@ -468,5 +488,47 @@ mod tests {
         let opens = Cell::new(0);
         let failed = opened(10, &opens).write_to(&mut Reset).expect_err("reset");
         assert!(failed.retryable && failed.message.contains("writing the body"));
+    }
+
+    #[test]
+    fn a_delivered_body_is_flushed_and_a_refused_flush_is_its_failure() {
+        struct Buffered {
+            pending: Vec<u8>,
+            flushed: Vec<u8>,
+            refuses: bool,
+        }
+        impl Write for Buffered {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.pending.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                if self.refuses {
+                    return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+                }
+                self.flushed.append(&mut self.pending);
+                Ok(())
+            }
+        }
+        let mut sink = Buffered {
+            pending: Vec::new(),
+            flushed: Vec::new(),
+            refuses: false,
+        };
+        assert_eq!(
+            Outgoing::held(b"ISA")
+                .deliver_to(&mut sink)
+                .expect("delivered"),
+            3
+        );
+        assert_eq!(
+            (sink.flushed.as_slice(), sink.pending.len()),
+            (&b"ISA"[..], 0)
+        );
+        sink.refuses = true;
+        let failed = Outgoing::held(b"GS")
+            .deliver_to(&mut sink)
+            .expect_err("refused");
+        assert!(failed.retryable && failed.message.contains("flushing the body"));
     }
 }

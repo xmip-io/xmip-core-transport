@@ -82,15 +82,19 @@
 //!                       a technology's node in process another
 //!   loopback.rs         a transport that is both ends of one exchange, with its
 //!                       ceiling and refusals; what the System Tests drive (ADR-0051);
-//!                       both ends on two threads, and the poke that releases a far end
+//!                       both ends on two threads, the poke that releases a far end,
+//!                       and a name no other far end of this process has
 //!
 //! the far ends          what a technology's loopback stands up (ADR-0051)
-//!   listening.rs        a bound TCP listener waiting for its one connection
-//!   bound.rs            a bound UDP socket waiting for its one exchange
+//!   listening.rs        a bound TCP listener waiting for its one connection, or
+//!                       serving request after request until one carries it
+//!   bound.rs           a bound UDP socket waiting for its one exchange
 //!   held.rs             a far end in this process: a bus device, a radio's server, a pipe
 //!   standing.rs         in-process sessions stood up by address until taken
 //!   concurrent.rs       a bound TCP listener serving every client it accepts at
-//!                       once, until let go: one server several nodes race at
+//!                       once, until stopped: one server several nodes race at
+//!   in_memory.rs        what a far end in this process holds of a service: objects
+//!                       stamped by their write, messages in flight until deleted
 //!
 //! the near ends         what a Receive Location keeps between its receives
 //!   kept.rs             a listener or socket bound as its Location opens, and kept
@@ -107,7 +111,8 @@
 //!
 //! shared machinery      what two technologies both need lives here (ADR-0044)
 //!   socket.rs           binding, accepting (waiting on readiness), connecting and
-//!                       splitting sockets; multicast
+//!                       splitting sockets; a datagram socket bound, a group joined,
+//!                       one datagram taken with its sender (socket/)
 //!   sender.rs           the datagram socket a UDP technology sends from, bound once
 //!                       per address family and kept
 //!   pool.rs             the sessions a transport keeps between sends and receives,
@@ -181,6 +186,7 @@ pub mod guard;
 pub mod headers;
 pub mod held;
 pub mod ieee802154;
+pub mod in_memory;
 pub mod kept;
 #[cfg(any(test, feature = "test-support"))]
 pub mod latency;
@@ -241,7 +247,7 @@ pub use error::{Result, TransportError};
 #[cfg(feature = "tls")]
 pub use guard::Guard;
 pub use headers::Headers;
-pub use listening::{Accepting, Listening};
+pub use listening::{Accepting, Listening, Served, serving_until_taken};
 pub use login::Login;
 pub use loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback, UNBLOCK_TIMEOUT};
 pub use node::{NodeLocation, NodeStart};

@@ -8,6 +8,10 @@
 //! its data set lost the C-STORE-RSP of a store refused before the data set
 //! was read, one run in three (2026-10-14). A test that reads each answer
 //! as it comes, or sends only what is answered, never sees that.
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};

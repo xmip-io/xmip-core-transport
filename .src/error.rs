@@ -170,6 +170,19 @@ pub fn protocol_error(message: impl Into<String>) -> TransportError {
     TransportError::permanent(message)
 }
 
+/// A thread that panicked, as the failure of what it did: `context` and
+/// what its panic said — the text a `panic!` carries, a literal or a
+/// format — where it said one. Permanent: the same code panics again.
+#[must_use]
+pub fn panicked(context: &str, payload: &(dyn std::any::Any + Send)) -> TransportError {
+    let said = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic that said nothing in text");
+    TransportError::permanent(format!("{context} panicked: {said}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +306,21 @@ mod tests {
     #[test]
     fn a_broken_protocol_is_never_retryable() {
         assert!(!protocol_error("nonsense on the wire").retryable);
+    }
+
+    #[test]
+    fn a_panic_says_what_it_said_in_either_form() {
+        let literal: Box<dyn std::any::Any + Send> = Box::new("bound twice");
+        let formatted: Box<dyn std::any::Any + Send> = Box::new(format!("round {}", 3));
+        let other: Box<dyn std::any::Any + Send> = Box::new(7_u8);
+        let said = [literal, formatted, other].map(|payload| panicked("serving", &*payload));
+        assert_eq!(said[0].message, "serving panicked: bound twice");
+        assert_eq!(said[1].message, "serving panicked: round 3");
+        assert_eq!(
+            said[2].message,
+            "serving panicked: a panic that said nothing in text"
+        );
+        assert!(said.iter().all(|error| !error.retryable));
     }
 
     #[test]
