@@ -8,7 +8,7 @@
 //! serves them all, together. FTP and SFTP both stand one up; the accepting
 //! is written here once.
 
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -39,6 +39,7 @@ impl Concurrent {
     ) -> Result<Self> {
         let address = listener
             .local_addr()
+            .map(reached)
             .map_err(|e| classify("reading the listener's address", &e))?
             .to_string();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -75,7 +76,8 @@ impl Concurrent {
         })
     }
 
-    /// Where clients connect.
+    /// Where clients connect: the loopback, where the listener is on every
+    /// address.
     #[must_use]
     pub fn address(&self) -> &str {
         &self.address
@@ -105,6 +107,23 @@ impl Concurrent {
         crate::loopback::poke(&self.address);
         Some(accepting)
     }
+}
+
+/// Where a client on this machine reaches a listener bound at `local`: the
+/// loopback of its family where it listens on every address. The stop's
+/// wake connects there, as Windows refuses a connect to the unspecified
+/// address (Winsock `connect`, `WSAEADDRNOTAVAIL`), and a stop that could
+/// not wake the accepting would wait on it for good.
+fn reached(local: SocketAddr) -> SocketAddr {
+    let mut reached = local;
+    if local.ip().is_unspecified() {
+        reached.set_ip(if local.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    reached
 }
 
 /// Dropped without [`Concurrent::stop`]: told to stop, never waited on, as
@@ -147,5 +166,13 @@ mod tests {
             assert_eq!(back[0], at);
         }
         far.stop().expect("the accepting thread ended");
+    }
+
+    #[test]
+    fn a_listener_on_every_address_is_reached_on_the_loopback() {
+        let reached_at = |local: &str| reached(local.parse().expect("an address")).to_string();
+        assert_eq!(reached_at("0.0.0.0:7"), "127.0.0.1:7");
+        assert_eq!(reached_at("[::]:7"), "[::1]:7");
+        assert_eq!(reached_at("192.0.2.4:7"), "192.0.2.4:7");
     }
 }
