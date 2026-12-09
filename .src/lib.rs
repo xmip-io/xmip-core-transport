@@ -53,6 +53,8 @@
 //!   answer.rs           the answer a peer waits for after the cycle: on its connection,
 //!                       busy until given and shut when let go, or as a datagram
 //!   error.rs            failure, and whether saying it again would help
+//!   refusal.rs          whether a send was refused on its way, a firewall's answer,
+//!                       for the record of what a node attempted across it
 //!   claim.rs            one holder of a collidable artifact at a time; the file
 //!                       family's turn and rename, written once (claim/)
 //!   configured.rs       the settings a technology declares, and the one way a
@@ -193,6 +195,7 @@ pub mod pinned;
 pub mod pool;
 pub mod presenting;
 pub mod protocol;
+pub mod refusal;
 pub mod refused;
 pub mod secured;
 pub mod sender;

@@ -49,6 +49,7 @@ pub fn classify(context: &str, error: &io::Error) -> TransportError {
     {
         return judged.clone().at(context);
     }
+    crate::refusal::met(error.kind());
     TransportError {
         message: format!("{context}: {}", said(error)),
         retryable: passes(error.kind())
