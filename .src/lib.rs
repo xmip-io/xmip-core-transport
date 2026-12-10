@@ -66,7 +66,8 @@
 //!                       family's turn and rename, written once (claim/)
 //!   configured.rs       the settings a technology declares, and the one way a
 //!                       Location's address and settings build it (ADR-0064);
-//!                       its `timeout`, declared, read and kept once
+//!                       its `timeout`, declared, read and kept once; what a
+//!                       Receive Location keeps for its listener (configured/)
 //!   destination.rs      where a send goes when an address names the server and a
 //!                       setting the destination on it: the empty target a Send
 //!                       Location names, or a target naming another
@@ -138,6 +139,10 @@
 //!                       built from its settings and both ends of a loopback (sql_transport/)
 //!     wire.rs           what a SQL technology is to it: its dialect, client and far end
 //!     declared.rs       the settings every SQL Location declares, and the default query
+//!     plugins.rs        the MySQL family's login through the capability's seams (mariadb)
+//!     family.rs         the MySQL family's one wire, `Plugged<F>`, each member naming only
+//!                       its own through `Family`; its far end's accept and take (mariadb;
+//!                       family/ends.rs, the tests' stand-in ends, test-support)
 //!
 //! The byte cursor and writer, hex, the CRCs and the varint every binary
 //! technology frames with are encoding primitives, not transport: they live in
