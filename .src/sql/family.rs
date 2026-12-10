@@ -300,14 +300,13 @@ mod tests {
         let unsaid = MemberTransport::new("127.0.0.1:9", "orders", "xmip")
             .with_password("secret")
             .connect()
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         assert!(!unsaid.retryable);
         assert!(unsaid.message.contains("presented in none"), "{unsaid}");
         assert!(!unsaid.message.contains("secret"), "{unsaid}");
         let unchecking = MemberTransport::new("127.0.0.1:0", "orders", "xmip");
         let (listener, _) = unchecking.bind().expect("binding");
-        let refused = accept_one(&unchecking, &listener).err().expect("refused");
+        let refused = accept_one(&unchecking, &listener).expect_err("refused");
         assert!(refused.message.contains("handed nothing"), "{refused}");
     }
 

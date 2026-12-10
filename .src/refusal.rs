@@ -65,6 +65,10 @@ mod tests {
     use super::*;
     use crate::error::classify;
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test asks whether classifying watched a refusal, not what it classified"
+    )]
     fn failed(kind: io::ErrorKind) {
         let _ = classify("a send", &io::Error::from(kind));
     }
