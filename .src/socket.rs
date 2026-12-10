@@ -48,7 +48,7 @@ fn unbound(what: &str, bind: &str, error: &io::Error) -> TransportError {
 /// The peer handed back is the far end the connection is for: where a
 /// proxy the cluster trusts stands in front and says so by the PROXY
 /// protocol, the far end it names, read off the connection before anything
-/// else is (`net::fronted`, the node's trusted proxies; ADR-0078).
+/// else is (`net::fronted`, the node's trusted proxies; ADR-0079).
 ///
 /// The wait for the connection is bounded as well as the reads. It was not
 /// until 2026-09-20, and the cost was the System Tests' own test suite: a far
@@ -275,7 +275,7 @@ pub fn accept_within<A: Acceptor>(
 /// as long as the operating system does.
 ///
 /// A crossing, reached within the infrastructure's proxy settings
-/// (`net::reach`; ADR-0078): through the proxy the node's settings route
+/// (`net::reach`; ADR-0079): through the proxy the node's settings route
 /// `target` through, its tunnel opened, so a technology's protocol and its
 /// TLS to the far end run inside it unchanged; directly where the settings
 /// name no proxy or let `target` past it. Every TCP technology dials here,

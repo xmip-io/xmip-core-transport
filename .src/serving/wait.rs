@@ -80,7 +80,7 @@ impl<'a> Wait<'a> {
             let nobody = socket::NOTHING_CONNECTED;
             let (mut stream, peer) = socket::accept_within(self.listener, self.timeout, nobody)?;
             // The far end the connection is for, where a trusted proxy in
-            // front says so (`net::fronted`; ADR-0078).
+            // front says so (`net::fronted`; ADR-0079).
             let made = socket::accepted(&stream, self.timeout)
                 .and_then(|()| Ok(net::fronted(&mut stream, peer)?))
                 .and_then(|fronted| {
