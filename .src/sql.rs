@@ -6,7 +6,10 @@
 //! ([`Event`]) and how it answers ([`Answer`]); and what the payload column
 //! holds, as a Location declares it. What a receive does with the rows its
 //! query read — each an arrival, consumed by the Location's `accept`
-//! statement after its cycle — is [`accept`].
+//! statement after its cycle — is [`accept`]. The MySQL family's wire,
+//! `MariaDB`'s and MySQL's, is written once too, a member naming only what
+//! is its own: `family`, over the login seams of `plugins` (the `mariadb`
+//! feature).
 //!
 //! SQL itself — the dialect, the INSERT written and taken apart, a
 //! literal, a statement's verb — is `xmip-core-library-sql`'s, one copy
@@ -30,6 +33,8 @@ use crate::taken::Taken;
 
 pub mod accept;
 pub mod declared;
+#[cfg(feature = "mariadb")]
+pub mod family;
 #[cfg(feature = "mariadb")]
 pub mod plugins;
 pub mod sql_transport;

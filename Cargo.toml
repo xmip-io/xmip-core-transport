@@ -20,15 +20,18 @@ tls = ["dep:tls"]
 
 # The MySQL family's login through the capability's seams (sql/plugins.rs):
 # a Location's plugin presenters as the MySQL protocol library's client
-# authentication, and an Admit handed in as its far end's verification. For
-# the technologies over xmip-core-library-mariadb, which ask for it.
+# authentication, and an Admit handed in as its far end's verification; and
+# the family's one wire over them (sql/family.rs), each member naming only
+# what is its own. For the technologies over xmip-core-library-mariadb,
+# MariaDB and MySQL, which ask for it.
 mariadb = ["dep:mariadb", "tls"]
 
 # The fixtures every technology's tests drive — the loopback payloads
 # (payload.rs), a Message made as it is read (made.rs), the far ends that echo
 # a byte and serve lines (echo.rs, lines.rs), a peer that sends before it
-# reads (unread.rs), a stand-in presenter (stand_in.rs) and the secrets a test
-# sets (secured.rs) — and the plain loopback wake a latency test is held
+# reads (unread.rs), a stand-in presenter (stand_in.rs), the secrets a test
+# sets (secured.rs) and the MySQL family's stand-in ends (sql/family/ends.rs)
+# — and the plain loopback wake a latency test is held
 # beside (latency.rs, over xcore::latency). A technology asks for it from its
 # dev-dependencies, so the fixtures reach its tests and never a production
 # build (ADR-0044).
@@ -49,8 +52,9 @@ asn1 = { workspace = true }
 # build without it carries no TLS stack.
 tls = { workspace = true, optional = true }
 # The MySQL protocol's login seams, which sql/plugins.rs adapts the
-# capability's seams to: optional, behind the `mariadb` feature, so only the
-# technologies that speak it carry it.
+# capability's seams to, and its client and far end, which the family's wire
+# speaks through (sql/family.rs): optional, behind the `mariadb` feature, so
+# only the technologies that speak it carry it.
 mariadb = { workspace = true, optional = true }
 # The network primitives, whose failures this crate's error takes with `From`,
 # so a technology that asks over HTTP (`net::http`) or reads a URL
@@ -60,7 +64,8 @@ mariadb = { workspace = true, optional = true }
 net = { workspace = true }
 # SQL: the dialect a SQL technology names, which writes the literal a
 # column takes and binds a row's name into an `accept` statement
-# (`sql::accept`). The technologies depend on it themselves; nothing
+# (`sql::accept`), and the MariaDB dialect the MySQL family's wire speaks
+# (`sql::family`). The technologies depend on it themselves; nothing
 # re-exports it.
 sql = { workspace = true }
 # The readiness wait a bounded accept blocks on (socket.rs): poll(2), and
