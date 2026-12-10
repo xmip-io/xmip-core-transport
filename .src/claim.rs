@@ -55,7 +55,7 @@ pub use unfinished::{Placing, SENDING, Unfinished, is_unfinished, sender_of};
 /// uid in a mailbox.
 ///
 /// **Not `xcore::ArtifactId`**, and the near-collision is worth the
-/// sentence: an Xmip Artifact is a *configured object* — a Receive Location, a
+/// sentence: a Xmip Artifact is a *configured object* — a Receive Location, a
 /// Send Port — and this is a thing sitting at the far end of one.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Artifact(String);

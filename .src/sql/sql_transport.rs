@@ -359,7 +359,7 @@ mod tests {
 
     use ::sql::{Dialect, POSTGRESQL};
     use codec::unicode::Form;
-    use xcore::settings::{Applies, Given, Settings};
+    use xcore::settings::{Applies, Settings, given};
 
     use super::*;
     use crate::acknowledgement::Refusal;
@@ -452,13 +452,10 @@ mod tests {
 
     #[test]
     fn a_location_is_read_from_the_settings_every_sql_technology_declares() {
-        assert_eq!(
-            SqlTransport::<Memory>::SETTINGS.problems(),
-            Vec::<String>::new()
-        );
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
-        let given = [text("database", "orders"), text("user", "xmip")];
-        let built = SqlTransport::<Memory>::open("db:1", Applies::Receive, &given).expect("built");
+        SqlTransport::<Memory>::SETTINGS.assert_sound();
+        let receiving = [given("database", "orders"), given("user", "xmip")];
+        let built =
+            SqlTransport::<Memory>::open("db:1", Applies::Receive, &receiving).expect("built");
         assert_eq!((built.server(), built.database()), ("db:1", "orders"));
         assert_eq!(built.login().user, "xmip");
         assert_eq!(built.query(), DEFAULT_QUERY);
@@ -466,20 +463,21 @@ mod tests {
         assert_eq!(built.column(), Column::Binary, "bytes unless declared");
         assert_eq!(built.timeout(), None);
         let more = [
-            text("database", "orders"),
-            text("user", "xmip"),
-            text("query", "SELECT id, body FROM outbox"),
-            text("accept", "DELETE FROM outbox WHERE id = $1"),
-            text("column", "text"),
-            text("encoding", "utf-16le"),
-            text("timeout", "2s"),
+            given("database", "orders"),
+            given("user", "xmip"),
+            given("query", "SELECT id, body FROM outbox"),
+            given("accept", "DELETE FROM outbox WHERE id = $1"),
+            given("column", "text"),
+            given("encoding", "utf-16le"),
+            given("timeout", "2s"),
         ];
         let built = SqlTransport::<Memory>::open("db:1", Applies::Receive, &more).expect("built");
         assert_eq!(built.query(), "SELECT id, body FROM outbox");
         assert_eq!(built.accept(), Some("DELETE FROM outbox WHERE id = $1"));
         assert_eq!(built.column(), Column::Text(Form::Utf16Le));
         assert_eq!(built.timeout(), Some(Duration::from_secs(2)));
-        let Err(refused) = SqlTransport::<Memory>::open("db:1", Applies::Send, &given[1..]) else {
+        let Err(refused) = SqlTransport::<Memory>::open("db:1", Applies::Send, &receiving[1..])
+        else {
             panic!("database is required");
         };
         assert!(refused.message.contains("\"database\""), "{refused}");
