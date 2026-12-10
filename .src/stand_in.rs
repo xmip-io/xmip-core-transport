@@ -41,47 +41,58 @@ pub fn mechanism() -> Mechanism {
 }
 
 /// What a test names a stand-in's form by: a frame, its form in
-/// [`FORMS`], or a one-form slice it declares — `Bearer`, where its far
-/// end checks that scheme.
+/// [`FORMS`], or the forms a technology declares, the first of them —
+/// `Bearer`, where its far end checks that scheme.
 pub trait Formed: Copy {
-    /// The one-form slice it names.
-    fn forms(self) -> &'static [Form];
+    /// The form it names.
+    fn form(self) -> &'static Form;
 }
 
 impl Formed for Frame {
     /// # Panics
     ///
     /// Where the frame has no form in [`FORMS`]: a frame added without one.
-    fn forms(self) -> &'static [Form] {
-        let at = FORMS
+    #[expect(
+        clippy::expect_used,
+        reason = "test support: a frame added without a form fails the test that asks for it"
+    )]
+    fn form(self) -> &'static Form {
+        FORMS
             .iter()
-            .position(|form| form.frame == self)
-            .expect("a stand-in form for every frame");
-        &FORMS[at..=at]
+            .find(|form| form.frame == self)
+            .expect("a stand-in form for every frame")
     }
 }
 
 impl Formed for &'static [Form] {
-    fn forms(self) -> &'static [Form] {
-        &self[..1]
+    /// # Panics
+    ///
+    /// Where the slice is empty: a technology that declares no form, which
+    /// fails the test that asks for one.
+    #[expect(
+        clippy::expect_used,
+        reason = "test support: a technology declaring no form fails the test that asks for one"
+    )]
+    fn form(self) -> &'static Form {
+        self.first().expect("a technology declares a form")
     }
 }
 
 /// A presenter in one form.
 #[derive(Clone, Copy, Debug)]
-pub struct StandIn(&'static [Form]);
+pub struct StandIn(&'static Form);
 
 impl StandIn {
     /// A stand-in in the form `formed` names.
     #[must_use]
     pub fn new(formed: impl Formed) -> Self {
-        Self(formed.forms())
+        Self(formed.form())
     }
 
     /// Its one form.
     #[must_use]
-    pub const fn form(&self) -> Form {
-        self.0[0]
+    pub const fn form(self) -> Form {
+        *self.0
     }
 }
 
@@ -91,7 +102,7 @@ impl Presenter for StandIn {
     }
 
     fn forms(&self) -> &'static [Form] {
-        self.0
+        std::slice::from_ref(self.0)
     }
 
     fn present(

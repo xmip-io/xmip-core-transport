@@ -19,6 +19,9 @@
 //! of a piece — carried across them, so SMTP sends a Message of any size
 //! holding a piece of it (open problem 38, 2026-12-02). [`stuff`] is the
 //! same writer over bytes held in memory: one code path.
+//!
+//! A block comes from a Party, so it is read with checked arithmetic and
+//! checked indexing (learn-rust-design.md, rule 13), as the whole crate is.
 
 use std::io::{self, BufRead, Write};
 
@@ -31,10 +34,12 @@ const TERMINATOR: &[u8] = b"\r\n.\r\n";
 /// after every CRLF, then the terminator.
 #[must_use]
 pub fn stuff(bytes: &[u8]) -> Vec<u8> {
-    let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len() + 8));
-    // Bytes held in memory take every write.
-    let _ = stuffing.write_all(bytes);
-    stuffing.end().unwrap_or_default()
+    let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len().saturating_add(8)));
+    // Bytes held in memory take every write: nothing here fails.
+    stuffing
+        .write_all(bytes)
+        .and_then(|()| stuffing.end())
+        .unwrap_or_default()
 }
 
 /// A writer that dot-stuffs what is written through it into `W`, a piece
@@ -80,14 +85,15 @@ impl<W: Write> Write for Stuffing<W> {
         let mut run = 0;
         for (at, &byte) in bytes.iter().enumerate() {
             if self.at_line_start && byte == b'.' {
-                self.inner.write_all(&bytes[run..at])?;
+                self.inner
+                    .write_all(bytes.get(run..at).unwrap_or_default())?;
                 self.inner.write_all(b".")?;
                 run = at;
             }
             self.at_line_start = byte == b'\n' && self.after_cr;
             self.after_cr = byte == b'\r';
         }
-        self.inner.write_all(&bytes[run..])?;
+        self.inner.write_all(bytes.get(run..).unwrap_or_default())?;
         Ok(bytes.len())
     }
 
@@ -107,14 +113,14 @@ impl<W: Write> Write for Stuffing<W> {
 pub fn read_stuffed(reader: &mut impl BufRead, max: usize) -> Result<Vec<u8>> {
     let mut wire = Vec::new();
     loop {
-        if net::read::until(reader, b'\n', max + TERMINATOR.len(), &mut wire)? == 0 {
+        let most = max.saturating_add(TERMINATOR.len());
+        if net::read::until(reader, b'\n', most, &mut wire)? == 0 {
             return Err(protocol_error("a block that ended before its terminator"));
         }
         if wire == b".\r\n" {
             return Ok(Vec::new());
         }
-        if wire.ends_with(TERMINATOR) {
-            let body = &wire[..wire.len() - TERMINATOR.len()];
+        if let Some(body) = wire.strip_suffix(TERMINATOR) {
             return Ok(unstuff(body));
         }
     }
@@ -124,16 +130,22 @@ pub fn read_stuffed(reader: &mut impl BufRead, max: usize) -> Result<Vec<u8>> {
 fn unstuff(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     let mut at_line_start = true;
+    let mut after_cr = false;
     let mut skip = false;
     for (index, &byte) in body.iter().enumerate() {
         if skip {
             skip = false;
-        } else if at_line_start && byte == b'.' && body.get(index + 1) == Some(&b'.') {
+        } else if at_line_start
+            && byte == b'.'
+            // An index is below the slice's length, so the next never wraps.
+            && body.get(index.wrapping_add(1)) == Some(&b'.')
+        {
             skip = true;
             continue;
         }
         out.push(byte);
-        at_line_start = byte == b'\n' && index >= 1 && body[index - 1] == b'\r';
+        at_line_start = byte == b'\n' && after_cr;
+        after_cr = byte == b'\r';
     }
     out
 }

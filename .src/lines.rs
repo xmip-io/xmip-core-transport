@@ -2,6 +2,10 @@
 //! ([`crate::serving`]), and the peer that speaks it: what the serving
 //! tests and the module's timing program (`tests/measured`) both drive.
 //! Compiled for tests only, as [`crate::payload`].
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -11,7 +15,7 @@ use std::time::Duration;
 
 use crate::answer::{Answer, Busy};
 use crate::deadline::Within;
-use crate::error::{Result, classify};
+use crate::error::{Result, TransportError, classify};
 use crate::serving::{Open, Serving, Turn};
 use crate::socket;
 
@@ -21,6 +25,7 @@ pub const WAIT: Option<Duration> = Some(Duration::from_secs(2));
 /// A protocol whose exchange is a line, answered with `ok`; `bye` is the
 /// connection's last; `wait` is answered later, by whoever takes its answer
 /// with [`owed`].
+#[derive(Debug)]
 pub struct Lines {
     reader: BufReader<Within>,
     peer: SocketAddr,
@@ -71,17 +76,18 @@ pub fn line(lines: &mut Lines) -> Result<Turn<(String, SocketAddr)>> {
     if read == 0 {
         return Ok(Turn::Closed);
     }
-    if line.trim_end() == "wait" {
+    // The line read is the one kept, its end trimmed where it lies.
+    line.truncate(line.trim_end().len());
+    if line == "wait" {
         let owed = Answer::held(lines.reader.get_ref().socket())?.busy(&lines.busy);
         OWED.with(|answers| answers.borrow_mut().push(owed));
-        return Ok(Turn::Taken((line.trim_end().to_string(), lines.peer)));
+        return Ok(Turn::Taken((line, lines.peer)));
     }
     lines
         .reader
         .get_mut()
         .write_all(b"ok\n")
         .map_err(|e| classify("answering", &e))?;
-    let line = line.trim_end().to_string();
     Ok(if line == "bye" {
         Turn::Last((line, lines.peer))
     } else {
@@ -94,17 +100,17 @@ pub fn line(lines: &mut Lines) -> Result<Turn<(String, SocketAddr)>> {
 ///
 /// # Errors
 ///
-/// A peer the socket cannot name.
-///
-/// # Panics
-///
-/// Where the socket names another peer than the one accepted.
+/// A peer the socket cannot name, or names other than the one accepted.
 pub fn opened(stream: Within, accepted: SocketAddr) -> Result<Lines> {
     let peer = stream
         .socket()
         .peer_addr()
         .map_err(|e| classify("reading the peer", &e))?;
-    assert_eq!(peer, accepted);
+    if peer != accepted {
+        return Err(TransportError::permanent(format!(
+            "the socket names {peer}, where {accepted} was accepted"
+        )));
+    }
     Ok(Lines {
         reader: BufReader::new(stream),
         peer,
@@ -113,6 +119,7 @@ pub fn opened(stream: Within, accepted: SocketAddr) -> Result<Lines> {
 }
 
 /// A peer speaking lines.
+#[derive(Debug)]
 pub struct Peer {
     reader: BufReader<TcpStream>,
 }
@@ -196,7 +203,9 @@ pub fn serving() -> (Serving<Lines>, String) {
     // Bound before any peer, as a Receive Location's open binds it.
     let address = serving.bound(bind).expect("bound").to_string();
     assert_eq!(serving.address(), Some(address.as_str()));
-    let again = serving.bound(|| panic!("bound twice")).expect("kept");
+    let again = serving
+        .bound(|| Err(TransportError::permanent("bound twice")))
+        .expect("kept");
     assert_eq!(again, address);
     assert_eq!(binds.load(Ordering::SeqCst), 1);
     (serving, address)

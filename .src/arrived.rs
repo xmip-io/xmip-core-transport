@@ -31,7 +31,7 @@ use crate::taken::Taken;
 /// them into the Message Context (ADR-0046, amendment 2026-09-25, later).
 ///
 /// **What the transport observed of its sender travels beside it**
-/// ([`Arrived::observing`], [`Arrived::from_peer`]): the socket peer, a TLS
+/// ([`Arrived::observing`], [`Arrived::observing_peer`]): the socket peer, a TLS
 /// peer certificate, an SSH key, each under its `context::property` name,
 /// for the identity gates to read (ADR-0019 clause 5, amendment
 /// 2026-09-24); and how it got here — pushed, unless the technology says
@@ -103,18 +103,18 @@ impl Arrived {
         self
     }
 
-    /// The same arrival, from the socket peer `peer`
+    /// The same arrival, having observed the socket peer `peer`
     /// ([`crate::arrival_identity::peer`]).
     #[must_use]
-    pub fn from_peer(self, peer: SocketAddr) -> Self {
+    pub fn observing_peer(self, peer: SocketAddr) -> Self {
         let (name, value) = crate::arrival_identity::peer(peer);
         self.observing(name, value)
     }
 
-    /// The same arrival, from the hardware address `mac`
+    /// The same arrival, having observed the hardware address `mac`
     /// ([`crate::arrival_identity::peer_mac`]).
     #[must_use]
-    pub fn from_peer_mac(self, mac: &impl ToString) -> Self {
+    pub fn observing_peer_mac(self, mac: &impl ToString) -> Self {
         let (name, value) = crate::arrival_identity::peer_mac(mac);
         self.observing(name, value)
     }
@@ -272,17 +272,50 @@ pub fn one_arrival<T>(mut arrivals: Vec<T>, did: &str) -> Result<T> {
     }
 }
 
+/// Each of `arrived` read, the first failed and the rest taken: what a
+/// receive's test does to prove a failed arrival comes again and the rest
+/// are consumed. Every one must defer its verdict. mssql, oracle, mariadb
+/// and postgresql each wrote it as `verdicts` until 2026-12-09.
+///
+/// # Errors
+/// Where one does not defer its verdict, a body could not be read, or the
+/// far end could not be told.
+#[cfg(any(test, feature = "test-support"))]
+pub fn first_failed(arrived: Vec<Arrived>) -> Result<Vec<Taken>> {
+    let mut taken = Vec::with_capacity(arrived.len());
+    for (index, one) in arrived.into_iter().enumerate() {
+        if !one.defers() {
+            return Err(crate::error::protocol_error(
+                "an arrival that does not defer its verdict",
+            ));
+        }
+        if index > 0 {
+            taken.push(one.taken()?);
+            continue;
+        }
+        let (origin_uri, mut body, acknowledgement) = one.into_parts();
+        let mut bytes = Vec::new();
+        body.read_to_end(&mut bytes)
+            .map_err(|error| classify("reading what arrived", &error))?;
+        drop(body);
+        acknowledgement.acknowledge(Verdict::Failed)?;
+        taken.push(Taken::new(origin_uri, bytes));
+    }
+    Ok(taken)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    use xcore::lock::Locked;
 
     /// An acknowledgement that writes its verdict where the test reads it.
     fn told() -> (Arc<Mutex<Option<Verdict>>>, Acknowledgement) {
         let verdict = Arc::new(Mutex::new(None));
         let into = Arc::clone(&verdict);
         let acknowledgement = Acknowledgement::deferred(move |given| {
-            *into.lock().expect("lock") = Some(given);
+            *into.locked() = Some(given);
             Ok(())
         });
         (verdict, acknowledgement)
@@ -315,11 +348,11 @@ mod tests {
         let mut chunk = [0u8; 4];
         body.read_exact(&mut chunk).expect("a chunk");
         assert_eq!(&chunk, b"ISA*");
-        assert_eq!(*verdict.lock().expect("lock"), None, "nothing told yet");
+        assert_eq!(*verdict.locked(), None, "nothing told yet");
         acknowledgement
             .acknowledge(Verdict::Accepted)
             .expect("told");
-        assert_eq!(*verdict.lock().expect("lock"), Some(Verdict::Accepted));
+        assert_eq!(*verdict.locked(), Some(Verdict::Accepted));
     }
 
     #[test]
@@ -332,14 +365,14 @@ mod tests {
             (taken.origin_uri.as_str(), taken.bytes.as_slice()),
             ("q://one", &b"row"[..])
         );
-        assert_eq!(*verdict.lock().expect("lock"), Some(Verdict::Accepted));
+        assert_eq!(*verdict.locked(), Some(Verdict::Accepted));
 
         let (verdict, acknowledgement) = told();
         Arrived::whole("q://two", b"row".to_vec(), acknowledgement)
             .refused(Refusal::Unacceptable)
             .expect("refused");
         assert_eq!(
-            *verdict.lock().expect("lock"),
+            *verdict.locked(),
             Some(Verdict::Refused(Refusal::Unacceptable))
         );
 
@@ -347,7 +380,7 @@ mod tests {
         Arrived::whole("q://three", b"row".to_vec(), acknowledgement)
             .failed()
             .expect("failed");
-        assert_eq!(*verdict.lock().expect("lock"), Some(Verdict::Failed));
+        assert_eq!(*verdict.locked(), Some(Verdict::Failed));
     }
 
     #[test]
@@ -363,7 +396,26 @@ mod tests {
             .taken()
             .expect_err("broken");
         assert!(error.message.contains("the share went away"), "{error}");
-        assert_eq!(*verdict.lock().expect("lock"), Some(Verdict::Failed));
+        assert_eq!(*verdict.locked(), Some(Verdict::Failed));
+    }
+
+    #[test]
+    fn first_failed_reads_and_fails_the_first_and_takes_the_rest() {
+        let (first, failing) = told();
+        let (second, accepting) = told();
+        let taken = first_failed(vec![
+            Arrived::whole("q://one", b"a".to_vec(), failing),
+            Arrived::whole("q://two", b"b".to_vec(), accepting),
+        ])
+        .expect("read");
+        let read: Vec<_> = taken.iter().map(|one| one.bytes.as_slice()).collect();
+        assert_eq!(read, [&b"a"[..], &b"b"[..]]);
+        assert_eq!(*first.locked(), Some(Verdict::Failed));
+        assert_eq!(*second.locked(), Some(Verdict::Accepted));
+        let at_most_once = Acknowledgement::at_most_once("a datagram has nobody to answer");
+        let refused = first_failed(vec![Arrived::whole("udp://one", vec![1], at_most_once)])
+            .expect_err("not deferred");
+        assert!(refused.message.contains("does not defer"), "{refused}");
     }
 
     #[test]
@@ -396,7 +448,7 @@ mod tests {
     fn an_arrival_keeps_what_it_observed_of_its_sender_through_taken() {
         let peer: SocketAddr = "192.0.2.10:4711".parse().expect("an address");
         let arrived = Arrived::whole("tcp://192.0.2.10:4711", b"x".to_vec(), told().1)
-            .from_peer(peer)
+            .observing_peer(peer)
             .detected();
         assert_eq!(arrived.arriving(), Arriving::Detected);
         assert_eq!(arrived.observed().len(), 1);

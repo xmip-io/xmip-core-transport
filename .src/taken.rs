@@ -38,17 +38,18 @@ impl Taken {
         self
     }
 
-    /// The same, from the socket peer `peer` ([`crate::arrival_identity::peer`]).
+    /// The same, having observed the socket peer `peer`
+    /// ([`crate::arrival_identity::peer`]).
     #[must_use]
-    pub fn from_peer(self, peer: SocketAddr) -> Self {
+    pub fn observing_peer(self, peer: SocketAddr) -> Self {
         let (name, value) = crate::arrival_identity::peer(peer);
         self.observing(name, value)
     }
 
-    /// The same, from the hardware address `mac`
+    /// The same, having observed the hardware address `mac`
     /// ([`crate::arrival_identity::peer_mac`]).
     #[must_use]
-    pub fn from_peer_mac(self, mac: &impl ToString) -> Self {
+    pub fn observing_peer_mac(self, mac: &impl ToString) -> Self {
         let (name, value) = crate::arrival_identity::peer_mac(mac);
         self.observing(name, value)
     }

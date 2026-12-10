@@ -1,20 +1,24 @@
 //! Opening sockets the way every TCP and UDP technology opens them: bind
 //! and report the address actually assigned, accept or connect with the
 //! read timeout applied, split a connection into a buffered reader and a
-//! writer. Datagrams are sent from a socket bound once ([`crate::sender`]).
-//! A target a send names is read by `net::Target`; this file split one on
-//! its first slash, the query left in the path, until 2026-09-28.
+//! writer; a datagram socket bound, and one datagram taken with its sender
+//! (`datagram.rs`). Datagrams are sent from a socket bound once
+//! ([`crate::sender`]). A target a send names is read by `net::Target`;
+//! this file split one on its first slash, the query left in the path,
+//! until 2026-09-28.
 //!
 //! Twenty technologies wrote these same fifteen lines each before this
 //! file existed (2026-09-08). What a protocol does *with* the socket stays
 //! in the technology; what it takes to have one is here.
 
 mod connection;
+mod datagram;
 
 pub use connection::{Connection, settle};
+pub use datagram::{bind_multicast, bind_udp, hold, multicast_group, receive_datagram};
 
 use std::io::{self, BufReader, ErrorKind};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::error::{Result, TransportError, classify};
@@ -196,7 +200,7 @@ pub fn ready(
     let timeout = within
         .map(|within| rustix::event::Timespec::try_from(within.min(year)))
         .transpose()
-        .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
+        .map_err(|unwritten| io::Error::new(ErrorKind::InvalidInput, unwritten))?;
     let mut polled: Vec<_> = sources
         .iter()
         .map(|source| rustix::event::PollFd::new(source, rustix::event::PollFlags::IN))
@@ -237,13 +241,15 @@ pub fn accept_within<A: Acceptor>(
     listener
         .nonblocking(true)
         .map_err(|e| classify("waiting for a connection", &e))?;
-    let deadline = Instant::now() + timeout;
+    // A timeout past what the clock holds waits as long as it takes.
+    let deadline = Instant::now().checked_add(timeout);
     let accepted = loop {
         // bounded: non-blocking, each wait inside the deadline above
         match listener.accept_now() {
             Ok(accepted) => break Ok(accepted),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                let left = deadline.saturating_duration_since(Instant::now());
+                let left =
+                    deadline.map_or(timeout, |at| at.saturating_duration_since(Instant::now()));
                 if left.is_zero() {
                     break Err(TransportError::retryable(format!(
                         "{nobody} within {} ms",
@@ -333,73 +339,11 @@ pub fn finish(stream: &TcpStream) -> Result<()> {
     }
 }
 
-/// Bind a datagram socket at `bind` with `timeout` on its receives, and
-/// report the address actually assigned.
-///
-/// # Errors
-/// Where the address is taken, malformed, or not permitted.
-pub fn bind_udp(bind: &str, timeout: Option<Duration>) -> Result<(UdpSocket, String)> {
-    let socket = UdpSocket::bind(bind).map_err(|e| unbound("the socket", bind, &e))?;
-    if let Some(timeout) = timeout {
-        socket
-            .set_read_timeout(Some(timeout))
-            .map_err(|e| classify("setting the receive timeout", &e))?;
-    }
-    let local = socket
-        .local_addr()
-        .map_err(|e| classify("reading the bound address", &e))?;
-    Ok((socket, local.to_string()))
-}
-
-/// Have `socket` hold `bytes` of datagrams before the operating system
-/// drops the next: a datagram arriving at a full receive buffer is lost
-/// without a word. Windows gives a socket 64 KiB, one large datagram, so a
-/// protocol that writes a burst of them — a DDS sample in fragments — lost
-/// one whenever its reader was not scheduled in time (2026-10-06). Linux
-/// caps what is asked at `net.core.rmem_max`.
-///
-/// # Errors
-/// Where the operating system refuses the option.
-pub fn hold(socket: &UdpSocket, bytes: usize) -> Result<()> {
-    rustix::net::sockopt::set_socket_recv_buffer_size(socket, bytes)
-        .map_err(|e| classify("setting the receive buffer", &e.into()))
-}
-
-/// The group and the `0.0.0.0:port` to bind for it, where `bind` is a
-/// multicast address; `None` where it is a unicast one.
-#[must_use]
-pub fn multicast_group(bind: &str) -> Option<(Ipv4Addr, String)> {
-    let address: SocketAddrV4 = bind.parse().ok()?;
-    address
-        .ip()
-        .is_multicast()
-        .then(|| (*address.ip(), format!("0.0.0.0:{}", address.port())))
-}
-
-/// Bind a datagram socket at `bind` with `timeout` on its receives, and
-/// where `bind` is a multicast address bind its port on every interface
-/// and join the group. mDNS and SSDP both live on a group and both wrote
-/// this before 2026-09-14 (ADR-0044); a test binds `127.0.0.1:0` and
-/// never joins.
-///
-/// # Errors
-/// Where the address is taken, malformed, or not permitted, or the group
-/// could not be joined.
-pub fn bind_multicast(bind: &str, timeout: Option<Duration>) -> Result<(UdpSocket, String)> {
-    let Some((group, port)) = multicast_group(bind) else {
-        return bind_udp(bind, timeout);
-    };
-    let (socket, local) = bind_udp(&port, timeout)?;
-    socket
-        .join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)
-        .map_err(|e| classify("joining the group", &e))?;
-    Ok((socket, local))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, Write};
+    use std::net::UdpSocket;
 
     #[test]
     fn an_accept_nobody_answers_gives_up_within_its_timeout() {
@@ -499,16 +443,5 @@ mod tests {
         assert!(!address.ends_with(":0"));
         let mut buffer = [0u8; 8];
         assert!(socket.recv(&mut buffer).is_err(), "times out");
-    }
-
-    #[test]
-    fn a_multicast_group_is_known_and_a_unicast_bind_joins_nothing() {
-        let (group, port) = multicast_group("224.0.0.251:5353").expect("multicast");
-        assert_eq!(group, Ipv4Addr::new(224, 0, 0, 251));
-        assert_eq!(port, "0.0.0.0:5353");
-        assert!(multicast_group("127.0.0.1:5353").is_none());
-        assert!(multicast_group("nonsense").is_none());
-        let (_, address) = bind_multicast("127.0.0.1:0", None).expect("unicast");
-        assert!(address.starts_with("127.0.0.1:") && !address.ends_with(":0"));
     }
 }

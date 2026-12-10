@@ -46,6 +46,10 @@ impl Made {
     /// Never: made bytes are read and digested in memory, which fails
     /// nothing.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "made bytes are read in memory, which fails nothing"
+    )]
     pub fn digest(length: u64) -> (u64, [u8; 32]) {
         let mut digested = Digested::default();
         io::copy(&mut Self::of(length), &mut digested).expect("made bytes are read whole");
@@ -56,17 +60,21 @@ impl Made {
 /// The byte at `at` in the pattern [`crate::payload::patterned`] makes.
 #[must_use]
 pub fn byte(at: u64) -> u8 {
-    u8::try_from((at * 31 + at / 251) % 256).unwrap_or(0)
+    // Wrapped, the sum is the same modulo 256, which divides 2^64: one
+    // pattern for every offset.
+    u8::try_from(at.wrapping_mul(31).wrapping_add(at / 251) % 256).unwrap_or(0)
 }
 
 impl Read for Made {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let left = usize::try_from(self.length - self.at).unwrap_or(usize::MAX);
-        let taken = out.len().min(left);
-        for (slot, at) in out[..taken].iter_mut().zip(self.at..) {
+        // What is left, as much of it as `out` holds: `at` never passes
+        // `length`.
+        let left = self.length.saturating_sub(self.at);
+        let taken = out.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        for (slot, at) in out.iter_mut().zip(self.at..self.length) {
             *slot = byte(at);
         }
-        self.at += taken as u64;
+        self.at = self.at.checked_add(taken as u64).unwrap_or(self.length);
         Ok(taken)
     }
 }
@@ -89,8 +97,11 @@ impl Digested {
 
 impl Write for Digested {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.length = self
+            .length
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| io::Error::other("more than 2^64 bytes written"))?;
         self.hash.update(bytes);
-        self.length += bytes.len() as u64;
         Ok(bytes.len())
     }
 

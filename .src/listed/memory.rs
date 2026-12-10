@@ -123,6 +123,7 @@ impl Store for Memory {
             return Ok(AsListed::Changed);
         }
         held.objects.remove(name);
+        drop(held);
         Ok(AsListed::Held(()))
     }
 
@@ -135,6 +136,7 @@ impl Store for Memory {
         let stamp = held.writes.to_string();
         held.objects
             .insert(name.to_string(), (bytes.to_vec(), stamp.clone()));
+        drop(held);
         Ok(Some(stamp))
     }
 

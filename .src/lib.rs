@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// Every leaf's far end and many of its codecs live here, and read a Party's
+// bytes: arithmetic on them is checked, and every index is a `get`. A test
+// indexes the bytes it built itself.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The Transport capability: one protocol, both directions.
 //!
@@ -32,6 +39,8 @@
 //!                       publishes
 //!   outgoing.rs         what a send delivers: a body of a known length, read from its
 //!                       start a piece at a time as often as asked, and its key
+//!                       (outgoing/)
+//!     reader.rs         the body so read, held to its length, and a read that failed
 //!   file_name.rs        the name a send writes a Message under, for every technology
 //!                       that names what it writes: the file family, SMB, NFS, WebDAV
 //!                       and the object stores; its Send Location's `name` pattern
@@ -59,7 +68,8 @@
 //!                       family's turn and rename, written once (claim/)
 //!   configured.rs       the settings a technology declares, and the one way a
 //!                       Location's address and settings build it (ADR-0064);
-//!                       its `timeout`, declared, read and kept once
+//!                       its `timeout`, declared, read and kept once; what a
+//!                       Receive Location keeps for its listener (configured/)
 //!   destination.rs      where a send goes when an address names the server and a
 //!                       setting the destination on it: the empty target a Send
 //!                       Location names, or a target naming another
@@ -69,6 +79,10 @@
 //!                       secret, a Party's, Xmip's own — by which mechanism, for
 //!                       whom, read the one way (ADR-0019 clause 3)
 //!   secured.rs          the secret it presents, by name, read as it connects
+//!   pinned.rs           the keys far ends presented on first contact, every later
+//!                       contact held to them: an SSH server's host key
+//!   guard.rs            TLS a node terminates its receives with, presenting its
+//!                       `receive` certificate and verifying the client's (`tls`)
 //!   sharing.rs          what the Locations of one node share of a thing each names:
 //!                       a serial device's one port, by its path, handed to each
 //!                       transport as the runtime builds it
@@ -76,17 +90,21 @@
 //!   ieee802154.rs       an IEEE 802.15.4 radio: a frame to a short address, the
 //!                       next heard and who sent it; the kernel's interface is one,
 //!                       a technology's node in process another
-//!   loopback.rs        a transport that is both ends of one exchange, with its
+//!   loopback.rs         a transport that is both ends of one exchange, with its
 //!                       ceiling and refusals; what the System Tests drive (ADR-0051);
-//!                       both ends on two threads, and the poke that releases a far end
+//!                       both ends on two threads, the poke that releases a far end,
+//!                       and a name no other far end of this process has
 //!
 //! the far ends          what a technology's loopback stands up (ADR-0051)
-//!   listening.rs        a bound TCP listener waiting for its one connection
+//!   listening.rs        a bound TCP listener waiting for its one connection, or
+//!                       serving request after request until one carries it
 //!   bound.rs            a bound UDP socket waiting for its one exchange
 //!   held.rs             a far end in this process: a bus device, a radio's server, a pipe
 //!   standing.rs         in-process sessions stood up by address until taken
 //!   concurrent.rs       a bound TCP listener serving every client it accepts at
-//!                       once, until let go: one server several nodes race at
+//!                       once, until stopped: one server several nodes race at
+//!   in_memory.rs        what a far end in this process holds of a service: objects
+//!                       stamped by their write, messages in flight until deleted
 //!
 //! the near ends         what a Receive Location keeps between its receives
 //!   kept.rs             a listener or socket bound as its Location opens, and kept
@@ -103,7 +121,8 @@
 //!
 //! shared machinery      what two technologies both need lives here (ADR-0044)
 //!   socket.rs           binding, accepting (waiting on readiness), connecting and
-//!                       splitting sockets; multicast
+//!                       splitting sockets; a datagram socket bound, a group joined,
+//!                       one datagram taken with its sender (socket/)
 //!   sender.rs           the datagram socket a UDP technology sends from, bound once
 //!                       per address family and kept
 //!   pool.rs             the sessions a transport keeps between sends and receives,
@@ -122,6 +141,10 @@
 //!                       built from its settings and both ends of a loopback (sql_transport/)
 //!     wire.rs           what a SQL technology is to it: its dialect, client and far end
 //!     declared.rs       the settings every SQL Location declares, and the default query
+//!     plugins.rs        the MySQL family's login through the capability's seams (mariadb)
+//!     family.rs         the MySQL family's one wire, `Plugged<F>`, each member naming only
+//!                       its own through `Family`; its far end's accept and take (mariadb;
+//!                       family/ends.rs, the tests' stand-in ends, test-support)
 //!
 //! The byte cursor and writer, hex, the CRCs and the varint every binary
 //! technology frames with are encoding primitives, not transport: they live in
@@ -138,6 +161,8 @@
 //!   lines.rs            a protocol whose exchange is a line, served on a kept listener,
 //!                       and the peer that speaks it: driven by serving.rs's tests and
 //!                       the timing program, tests/measured
+//!   stand_in.rs         a presenter in one form, standing in for a mechanism's
+//!                       module, which a transport's tests never link
 //!   echo.rs             a far end echoing a byte, and the pooled session that asks
 //!                       it: driven by pool.rs's tests and the timing program
 //!   unread.rs           a peer that keeps sending while it waits for its answer:
@@ -175,6 +200,7 @@ pub mod guard;
 pub mod headers;
 pub mod held;
 pub mod ieee802154;
+pub mod in_memory;
 pub mod kept;
 #[cfg(any(test, feature = "test-support"))]
 pub mod latency;
@@ -236,7 +262,7 @@ pub use error::{Result, TransportError};
 #[cfg(feature = "tls")]
 pub use guard::Guard;
 pub use headers::Headers;
-pub use listening::{Accepting, Listening};
+pub use listening::{Accepting, Listening, Served, serving_until_taken};
 pub use login::Login;
 pub use loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback, UNBLOCK_TIMEOUT};
 pub use node::{NodeLocation, NodeStart};

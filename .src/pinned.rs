@@ -6,7 +6,7 @@
 //! A technology that authenticates its far end by a key no anchor vouches
 //! for — an SSH server's host key — asks [`Pinned::hold`] with the far end's
 //! name and the key's fingerprint as it connects, before it presents any
-//! credential: the first fingerprint a name presents is pinned, the same one
+//! secret: the first fingerprint a name presents is pinned, the same one
 //! again is held, and another is refused in words naming both, as a key not
 //! the far end's own. The runtime hands every transport it builds the
 //! node's pins, kept in one file under its data directory
@@ -69,12 +69,18 @@ impl Pinned {
     /// # Errors
     /// A permanent failure where another fingerprint is pinned for `name`,
     /// naming both; where the file could not be read or written.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the lock spans the check, the file's read, the append and its sync, so two \
+                  first contacts with one name never pin two keys; the file is read and \
+                  written only at first contact, and a later one holds the lock for a lookup"
+    )]
     pub fn hold(&self, name: &str, fingerprint: &str) -> Result<()> {
         let mut held = self.held.locked();
         if held.is_none() {
             *held = Some(self.read()?);
         }
-        let pins = held.get_or_insert_with(BTreeMap::new);
+        let pins = held.get_or_insert_default();
         match pins.get(name) {
             Some(pinned) if pinned == fingerprint => Ok(()),
             Some(pinned) => Err(TransportError::permanent(format!(

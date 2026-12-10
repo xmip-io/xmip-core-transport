@@ -7,6 +7,8 @@
 //! address and the take are the technology's; the far end that carries them
 //! is this one.
 
+use std::fmt;
+
 use crate::error::Result;
 use crate::loopback::FarEnd;
 use crate::taken::Taken;
@@ -29,6 +31,14 @@ where
             address: address.into(),
             take,
         }
+    }
+}
+
+impl<F> fmt::Debug for Held<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Held")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 

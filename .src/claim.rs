@@ -39,6 +39,7 @@ use std::fmt;
 
 use crate::error::Result;
 
+pub(crate) use claimant::Recovering;
 pub use claimant::{
     Claim, Claimant, MARK, TURN, claim_of, is_claimed, is_turn, may_arrive, turn_of,
 };
@@ -110,7 +111,7 @@ impl Claimed {
 /// | family | native claim |
 /// | --- | --- |
 /// | file, FTP, FTPS, SFTP | a turn, then a rename to a name recording the node and the time |
-/// | S3, Azure Blob, Google Cloud Storage | a claim beside the object, written only where none lies (`crate::listed`) |
+/// | S3, Azure Blob, Google Cloud Storage | a claim beside the object, written where none lies |
 /// | POP3 | the session locks the maildrop |
 /// | SQL | `SELECT … FOR UPDATE SKIP LOCKED` |
 ///
@@ -175,6 +176,8 @@ impl ResourceClaim for NoNativeClaim {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::memory::Memory;
     use super::*;
     use crate::acknowledgement::{Refusal, Verdict};
@@ -210,6 +213,11 @@ mod tests {
         }
         let claimants = [claiming(0), claiming(1)];
         let took: Vec<Vec<Vec<u8>>> = std::thread::scope(|scope| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "every claimant is spawned before any is joined, so they race: a lazy \
+                          chain would join each before the next starts"
+            )]
             let racing: Vec<_> = claimants
                 .iter()
                 .map(|claims| {
@@ -272,6 +280,50 @@ mod tests {
     }
 
     #[test]
+    fn a_take_waiting_at_the_far_end_never_holds_up_what_is_heard() {
+        use crate::waiting::Heard;
+        use std::sync::{Arc, Barrier, mpsc};
+        use std::time::Duration;
+        let site = Memory::default();
+        site.drop_file("whole.edi", b"ISA");
+        let stall = Arc::new(Barrier::new(2));
+        site.stall_listing(Arc::clone(&stall));
+        let claims = claiming(0);
+        let (said, answered) = mpsc::channel();
+        let taken = std::thread::scope(|scope| {
+            let taking = scope.spawn(|| claims.take(&site, usize::MAX));
+            // The take waits at the far end for its listing.
+            stall.wait();
+            let hearing = &claims;
+            scope.spawn(move || {
+                hearing.heard(&[
+                    Heard::Finished("whole.edi".to_string()),
+                    Heard::Finished("late.edi".to_string()),
+                ]);
+                said.send(()).expect("the test waits for it");
+            });
+            // Heard at once, the take still waiting. The second bounds only
+            // a take that holds it up, which then fails here, never hangs.
+            let heard = answered.recv_timeout(Duration::from_secs(1));
+            stall.wait();
+            let taken = taking.join().expect("a take").expect("listed");
+            assert_matches!(heard, Ok(()), "heard while the take waits at the far end");
+            taken
+        });
+        // What was heard meanwhile counts: the take finds it heard finished,
+        // and what its listing did not find is kept for the next one.
+        let dropped = |taken: Vec<Taken>| -> Vec<String> {
+            taken.into_iter().map(|one| one.dropped).collect()
+        };
+        assert_eq!(dropped(taken), ["whole.edi"]);
+        site.drop_file("late.edi", b"ISA");
+        assert_eq!(
+            dropped(claims.take(&site, usize::MAX).expect("listed")),
+            ["late.edi"]
+        );
+    }
+
+    #[test]
     fn a_listing_without_stamps_asks_each_stamp_once_as_needed_and_a_change_still_waits() {
         let site = Memory::default();
         site.name_only();
@@ -284,7 +336,7 @@ mod tests {
             let listed = claims.take(&site, 2).expect("listed");
             taken.extend(listed.into_iter().map(|one| one.dropped));
         }
-        let all: Vec<String> = (0..10).map(|file| format!("order-{file}.edi")).collect();
+        let all = Vec::from_fn(10, |file| format!("order-{file}.edi"));
         assert_eq!(taken, all, "each taken once its stamp held, in order");
         // One stamp each as first found, one as decided on and one under its
         // turn: never every file at every listing, sixty here.
@@ -327,9 +379,7 @@ mod tests {
     #[test]
     fn one_listing_serves_the_takes_after_it_where_the_far_end_s_word_decides() {
         use crate::waiting::Heard;
-        let names: Vec<String> = (0..100)
-            .map(|file| format!("order-{file:03}.edi"))
-            .collect();
+        let names = Vec::from_fn(100, |file| format!("order-{file:03}.edi"));
         // Heard finished, as Linux hears a burst: one listing, and two
         // stamps a file, as decided on and under its turn.
         let site = Memory::default();
@@ -378,9 +428,7 @@ mod tests {
 
     #[test]
     fn one_listing_serves_the_takes_after_it_where_the_stability_check_decides() {
-        let names: Vec<String> = (0..100)
-            .map(|file| format!("order-{file:03}.edi"))
-            .collect();
+        let names = Vec::from_fn(100, |file| format!("order-{file:03}.edi"));
         // Two listings, the second finding each unchanged: what it left is
         // taken on its stamps, a stamp a file under its turn; where the far
         // end names no stamps, each asked by the first listing, and asked
@@ -618,7 +666,7 @@ mod tests {
         );
         assert!(is_claimed("order.edi.xmip-claim"));
         assert!(!is_claimed("order.edi"));
-        assert!(claim_of("order.edi.xmip-claim.node.later").is_none());
+        assert_matches!(claim_of("order.edi.xmip-claim.node.later"), None);
     }
 
     #[test]

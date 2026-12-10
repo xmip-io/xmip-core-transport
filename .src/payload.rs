@@ -43,7 +43,7 @@ pub fn sized_payloads() -> Vec<(&'static str, Vec<u8>)> {
 /// pattern a Message made as it is read follows too ([`crate::made`]).
 #[must_use]
 pub fn patterned(len: usize) -> Vec<u8> {
-    (0..len as u64).map(crate::made::byte).collect()
+    Vec::from_fn(len, |at| crate::made::byte(at as u64))
 }
 
 #[cfg(test)]

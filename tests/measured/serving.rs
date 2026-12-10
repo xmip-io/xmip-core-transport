@@ -83,6 +83,10 @@ const EXCHANGE_WAKES: u32 = 2;
 /// each answered before the next is said: each the millisecond beyond its
 /// wakes, round by round beside a plain wake. Until 2026-11-15 the
 /// thousand were held within a second together.
+#[expect(
+    clippy::expect_used,
+    reason = "a helper of two tests: a receive or a peer that failed fails the test"
+)]
 fn a_thousand_exchanges_each_under_a_millisecond(serving: &Serving<Lines>, address: String) {
     const ROUNDS: u32 = 1000;
     let peer = std::thread::spawn(move || {

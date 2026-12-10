@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use xcore::lock::Locked;
 
@@ -14,7 +14,7 @@ use crate::error::Result;
 
 use super::site::{ClaimSite, Listed, Restore};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Held {
     /// Each file: its bytes, and the write that last stamped it.
     files: BTreeMap<String, (Vec<u8>, u64)>,
@@ -34,10 +34,13 @@ struct Held {
     tells_finished: bool,
     /// The time spent in the far end's operations so far.
     spent: Duration,
+    /// Where its next listing waits, as a far end slow to answer does
+    /// (`Memory::stall_listing`).
+    stalled: Option<Arc<Barrier>>,
 }
 
 /// The location; cloned, the same one.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Memory(Arc<Mutex<Held>>);
 
 /// One operation at the far end: its time added to what the far end spent
@@ -62,8 +65,9 @@ impl DerefMut for Operation<'_> {
 
 impl Drop for Operation<'_> {
     fn drop(&mut self) {
+        // A sum to read, never a length: past its most it stays there.
         let spent = self.started.elapsed();
-        self.held.spent += spent;
+        self.held.spent = self.held.spent.saturating_add(spent);
     }
 }
 
@@ -83,8 +87,12 @@ impl Memory {
     /// `name` written as `bytes`.
     pub fn drop_file(&self, name: &str, bytes: &[u8]) {
         let mut held = self.held();
-        held.writes += 1;
-        let stamp = held.writes;
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "one a write, and a test makes nowhere near 2^64 writes"
+        )]
+        let stamp = held.writes + 1;
+        held.writes = stamp;
         held.files.insert(name.to_string(), (bytes.to_vec(), stamp));
     }
 
@@ -133,14 +141,28 @@ impl Memory {
     pub fn tell_finished(&self) {
         self.held().tells_finished = true;
     }
+
+    /// Its next listing meets `stall` as it begins and waits there again
+    /// before it answers, as a far end slow to answer does: whoever holds
+    /// the other side knows the listing began, and says when it answers.
+    pub fn stall_listing(&self, stall: Arc<Barrier>) {
+        self.held().stalled = Some(stall);
+    }
 }
 
 impl ClaimSite for Memory {
     type Stamp = u64;
 
     fn listed(&self) -> Result<Vec<Listed<u64>>> {
+        // A stalled listing waits with nothing locked, as a far end's
+        // answer is awaited.
+        let stalled = self.0.locked().stalled.take();
+        if let Some(stall) = stalled {
+            stall.wait();
+            stall.wait();
+        }
         let mut held = self.held();
-        held.listings += 1;
+        held.listings = held.listings.saturating_add(1);
         Ok(held
             .files
             .iter()
@@ -163,7 +185,7 @@ impl ClaimSite for Memory {
 
     fn stamp(&self, name: &str) -> Result<Option<u64>> {
         let mut held = self.held();
-        held.stamps_asked += 1;
+        held.stamps_asked = held.stamps_asked.saturating_add(1);
         Ok(held.files.get(name).map(|(_, stamp)| *stamp))
     }
 
@@ -173,6 +195,7 @@ impl ClaimSite for Memory {
             return Ok(false);
         }
         held.turns.insert(turn.to_string(), claimant.to_string());
+        drop(held);
         Ok(true)
     }
 

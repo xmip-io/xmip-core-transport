@@ -97,11 +97,13 @@ impl Naming {
     ) -> Result<String> {
         let (folder, given) = path
             .rfind('/')
-            .map_or((own, path), |at| path.split_at(at + 1));
-        Ok(format!(
-            "{folder}{}",
-            self.file_name(outgoing, given, place)?
-        ))
+            .and_then(|at| path.split_at_checked(at.checked_add(1)?))
+            .unwrap_or((own, path));
+        // The name is the String returned: the folder goes before it, so
+        // nothing is built twice.
+        let mut placed = self.file_name(outgoing, given, place)?;
+        placed.insert_str(0, folder);
+        Ok(placed)
     }
 }
 
@@ -177,6 +179,8 @@ pub fn received_as(name: Option<&str>) -> context::MessageContext {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use xcore::settings::given;
 
@@ -236,8 +240,9 @@ mod tests {
         assert_eq!(Naming::read(&read), Naming::by("o-{message}.edi"));
         let none = declared.read(Applies::Send, &[]).expect("read");
         assert_eq!(Naming::read(&none).pattern(), None);
-        assert!(
-            declared.read(Applies::Receive, &given).is_err(),
+        assert_matches!(
+            declared.read(Applies::Receive, &given),
+            Err(_),
             "a Receive Location writes nothing, so names nothing"
         );
     }

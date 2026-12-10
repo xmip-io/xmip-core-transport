@@ -54,11 +54,12 @@ pub struct Shared {
 
 impl fmt::Debug for Shared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kept = self.kept.locked();
-        let names: Vec<&str> = kept
+        let names: Vec<String> = self
+            .kept
+            .locked()
             .values()
             .flat_map(BTreeMap::keys)
-            .map(String::as_str)
+            .cloned()
             .collect();
         f.debug_struct("Shared").field("names", &names).finish()
     }
@@ -73,6 +74,7 @@ impl Sharing for Shared {
         }
         let thing = make();
         named.insert(name.to_string(), Arc::clone(&thing));
+        drop(kept);
         thing
     }
 }

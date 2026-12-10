@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 
 use super::*;
@@ -30,7 +31,7 @@ fn a_partys_login_goes_out_for_the_user_it_names() {
     kept.set("partner-x.login", SecretKind::Password, &value);
     let presenting = kept.party("partner-x", &[(Frame::Login, "orders", "partner-x.login")]);
     assert_eq!(presenting.whose(), &Whose::Party("partner-x".into()));
-    assert!(presenting.certificate().is_none());
+    assert_matches!(presenting.certificate(), None);
 
     let login = Login::new("built", "");
     let presented = logged_in(&login, Some(&presenting), &Channel::clear(), "ftp").expect("set");
@@ -69,7 +70,7 @@ fn a_certificate_and_a_login_are_each_presented_in_their_frame() {
     assert_eq!(pem, PEM);
     let password = presenting.password().expect("a password");
     assert_eq!(password.value(), Some("orders"));
-    assert!(presenting.framed(Frame::Sasl).is_none());
+    assert_matches!(presenting.framed(Frame::Sasl), None);
 }
 
 #[test]
@@ -87,8 +88,8 @@ fn a_form_the_far_side_offers_is_chosen_in_the_holders_order() {
         .expect("offered");
     assert_eq!(held.secured().name().as_str(), "partner-x.two");
     assert_eq!(form.name, "STAND-IN");
-    assert!(presenting.offered(Frame::Sasl, &["PLAIN"]).is_none());
-    assert!(presenting.offered(Frame::Plugin, &["stand_in"]).is_some());
+    assert_matches!(presenting.offered(Frame::Sasl, &["PLAIN"]), None);
+    assert_matches!(presenting.offered(Frame::Plugin, &["stand_in"]), Some(_));
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn the_locations_own_secret_goes_out_in_the_form_its_kind_takes() {
         .exchange_held("orders", &channel, "sftp")
         .expect("a key");
     assert_eq!(form.frame, Frame::Ssh);
-    assert!(matches!(exchange.step(&[]), Ok(crate::Step::Send(_))));
+    assert_matches!(exchange.step(&[]), Ok(crate::Step::Send(_)));
 
     kept.set("partner-x.own", SecretKind::Certificate, PEM);
     let refused = held
@@ -182,7 +183,7 @@ fn xmips_own_certificate_is_the_nodes() {
     assert_eq!(presenting.whose(), &Whose::Xmip);
     let certificate = presenting.certificate().expect("held");
     assert_eq!(certificate.value(), Some(node.as_str()));
-    assert!(presenting.password().is_none());
+    assert_matches!(presenting.password(), None);
     let mechanism = certificate.mechanism().expect("presented by one");
     assert_eq!(mechanism, crate::stand_in::mechanism());
 }
@@ -192,11 +193,11 @@ fn the_locations_own_secret_is_read_as_it_is_and_never_as_a_certificate() {
     let kept = Arc::new(Kept::default());
     let own = kept.presenting("partner-x");
     assert_eq!(own.whose(), &Whose::Location);
-    assert!(own.first().mechanism().is_none());
+    assert_matches!(own.first().mechanism(), None);
     assert_eq!(own.first().forms(), Vec::<Form>::new());
-    assert!(own.password().is_some());
-    assert!(own.certificate().is_none());
-    assert!(own.of_kind(SecretKind::Certificate).is_none());
+    assert_matches!(own.password(), Some(_));
+    assert_matches!(own.certificate(), None);
+    assert_matches!(own.of_kind(SecretKind::Certificate), None);
 
     let refused = login_for(None, &own, "user").expect_err("no user named");
     assert!(

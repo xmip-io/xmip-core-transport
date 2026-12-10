@@ -11,9 +11,10 @@
 //! [`Accepting::take_one`], which the technology keeps: on its transport
 //! type, or as a closure over the session it serves.
 
+use std::fmt;
 use std::net::TcpListener;
 
-use crate::error::Result;
+use crate::error::{Result, protocol_error};
 use crate::loopback::FarEnd;
 use crate::socket;
 use crate::taken::Taken;
@@ -72,6 +73,14 @@ impl<T> Listening<T> {
     }
 }
 
+impl<T> fmt::Debug for Listening<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listening")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: Accepting> FarEnd for Listening<T> {
     fn address(&self) -> &str {
         &self.address
@@ -83,6 +92,45 @@ impl<T: Accepting> FarEnd for Listening<T> {
         } = *self;
         taking.take_one(&listener)
     }
+}
+
+/// What one request a far end served came to, for a far end that serves
+/// request after request until one carries the exchange
+/// ([`serving_until_taken`]).
+#[derive(Debug)]
+pub enum Served {
+    /// The exchange arrived: the far end is done.
+    Taken(Taken),
+    /// The session refused the request, for the reason given: the round
+    /// fails.
+    Refused(String),
+    /// Anything else — a listing, a probe, a head — served, and the next
+    /// request awaited.
+    Next,
+}
+
+/// A far end on `bound` that serves request after request with `serve`
+/// until one carries the exchange: what an HTTP API's loopback stands up,
+/// its client opening a connection per call, a probe or a listing before
+/// the store. A refusal fails the round, naming the session's reason.
+/// Amazon S3 and Google Cloud Storage each wrote this loop until
+/// 2026-12-09.
+#[must_use]
+pub fn serving_until_taken(
+    bound: (TcpListener, String),
+    mut serve: impl FnMut(&TcpListener) -> Result<Served> + Send + 'static,
+) -> Box<dyn FarEnd> {
+    let taking = move |listener: &TcpListener| loop {
+        // bounded: each serve accepts within its session's timeout
+        match serve(listener)? {
+            Served::Taken(taken) => return Ok(taken),
+            Served::Refused(why) => {
+                return Err(protocol_error(format!("the session refused: {why}")));
+            }
+            Served::Next => {}
+        }
+    };
+    Box::new(Listening::new(taking, bound))
 }
 
 #[cfg(test)]
@@ -140,5 +188,52 @@ mod tests {
         let arrived = far.take_one().expect("take");
         sending.join().expect("thread");
         assert_eq!(arrived, Taken::new("served://one", b"by closure".to_vec()));
+    }
+
+    /// A far end serving `script` one request at a time, each a connection
+    /// read to its end and answered by the next of `script`.
+    fn scripted(script: Vec<Served>) -> Box<dyn FarEnd> {
+        let mut script = script.into_iter();
+        serving_until_taken(
+            socket::bind_tcp("127.0.0.1:0").expect("bind"),
+            move |listener| {
+                let (mut stream, _) = socket::accept_tcp(listener, Some(Duration::from_secs(2)))?;
+                let mut request = Vec::new();
+                stream
+                    .read_to_end(&mut request)
+                    .map_err(|e| crate::error::classify("reading", &e))?;
+                Ok(script.next().unwrap_or(Served::Next))
+            },
+        )
+    }
+
+    /// `requests` sent to `far`, each a connection of its own.
+    fn requested(far: &dyn FarEnd, requests: usize) -> std::thread::JoinHandle<()> {
+        let address = far.address().to_string();
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let mut stream = TcpStream::connect(&address).expect("connect");
+                stream.write_all(b"GET").expect("write");
+            }
+        })
+    }
+
+    #[test]
+    fn a_far_end_serves_until_a_request_carries_the_exchange_or_is_refused() {
+        let taken = Taken::new("served://third", b"PUT".to_vec());
+        let far = scripted(vec![
+            Served::Next,
+            Served::Next,
+            Served::Taken(taken.clone()),
+        ]);
+        let sending = requested(&*far, 3);
+        assert_eq!(far.take_one().expect("taken on the third"), taken);
+        sending.join().expect("thread");
+        let far = scripted(vec![Served::Next, Served::Refused("AccessDenied".into())]);
+        let sending = requested(&*far, 2);
+        let refused = far.take_one().expect_err("refused");
+        sending.join().expect("thread");
+        assert_eq!(refused.message, "the session refused: AccessDenied");
+        assert!(!refused.retryable);
     }
 }

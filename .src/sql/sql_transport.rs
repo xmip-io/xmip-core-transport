@@ -21,6 +21,7 @@
 mod configured;
 mod loopback;
 
+use std::fmt;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,6 +72,26 @@ pub struct SqlTransport<W: Wire> {
     /// The connections a send inserts on and a receive queries on, logged
     /// in once per server and database and kept. Cloned, the same pool.
     connections: Pool<Kept<W>>,
+}
+
+impl<W: Wire> fmt::Debug for SqlTransport<W> {
+    /// Everything but the wire, which a technology need not show: its name
+    /// stands for it. The login shows its user alone.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqlTransport")
+            .field("technology", &W::NAME)
+            .field("presenting", &self.presenting)
+            .field("server", &self.server)
+            .field("database", &self.database)
+            .field("login", &self.login)
+            .field("query", &self.query)
+            .field("accept", &self.accept)
+            .field("refused", &self.refused)
+            .field("column", &self.column)
+            .field("timeout", &self.timeout)
+            .field("connections", &self.connections)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<W: Wire> SqlTransport<W> {
@@ -355,10 +376,12 @@ impl<W: Wire> Transport for SqlTransport<W> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::sync::Mutex;
 
     use ::sql::{Dialect, POSTGRESQL};
     use codec::unicode::Form;
+    use xcore::lock::Locked;
     use xcore::settings::{Applies, Settings, given};
 
     use super::*;
@@ -371,7 +394,7 @@ mod tests {
 
     /// A database in memory: the rows a query reads, and every statement
     /// run, in order.
-    #[derive(Default)]
+    #[derive(Debug, Default)]
     struct Table {
         rows: Rows<String>,
         ran: Vec<String>,
@@ -430,14 +453,13 @@ mod tests {
         }
 
         fn query(client: &mut Self::Client, sql: &str) -> Result<Rows<String>> {
-            let mut table = client.lock().map_err(|_| protocol_error("poisoned"))?;
+            let mut table = client.locked();
             table.ran.push(sql.to_string());
             Ok(table.rows.clone())
         }
 
         fn execute(client: &mut Self::Client, sql: &str) -> Result<()> {
-            let mut table = client.lock().map_err(|_| protocol_error("poisoned"))?;
-            table.ran.push(sql.to_string());
+            client.locked().ran.push(sql.to_string());
             Ok(())
         }
 
@@ -486,7 +508,7 @@ mod tests {
     #[test]
     fn each_row_is_a_stream_and_only_an_accepted_one_is_consumed() {
         let memory = Memory::default();
-        memory.0.lock().expect("lock").rows = vec![
+        memory.0.locked().rows = vec![
             row(Some("41"), "\\x6f6b"),
             row(Some("it's"), "\\x6e6f"),
             row(Some("43"), "\\x6c61"),
@@ -511,7 +533,7 @@ mod tests {
         assert_eq!(again.len(), 3, "the refused row is not received again");
         drop(again);
         assert_eq!(
-            memory.0.lock().expect("lock").ran,
+            memory.0.locked().ran,
             [
                 DEFAULT_QUERY,
                 "DELETE FROM inbox WHERE id = '41'",
@@ -540,7 +562,7 @@ mod tests {
                 .retryable
         );
         assert_eq!(
-            memory.0.lock().expect("lock").ran,
+            memory.0.locked().ran,
             [
                 "INSERT INTO \"inbox\" (\"payload\") VALUES ('\\x69742773')",
                 "INSERT INTO \"outbox\" (\"body\") VALUES ('\\x')",
@@ -549,10 +571,7 @@ mod tests {
         );
         assert_eq!(near.opened(), 2, "one login per server and database");
         let wrong = near.with_password("wrong");
-        assert!(
-            wrong.connect().is_err(),
-            "the login is the wire's to refuse"
-        );
+        assert_matches!(wrong.connect(), Err(_), "the login is the wire's to refuse");
         assert_eq!(wrong.name(), "memory");
         assert!(wrong.claims().is_some(), "rows are artifacts");
     }

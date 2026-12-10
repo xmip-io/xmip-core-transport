@@ -58,6 +58,7 @@ use xcore::lock::Locked;
 use xcore::{Clock, SystemClock};
 
 use crate::answer::{Busy, Freed};
+use crate::configured::KeptEnd;
 use crate::deadline::{Deadline, Within};
 use crate::error::Result;
 use crate::kept::Kept;
@@ -158,19 +159,21 @@ impl<C: Open> Serving<C> {
     }
 
     /// Each caller's turn counted on `clock`, the node's: what a
-    /// technology's `Configured::timed_by` hands its serving wait.
+    /// technology's `Configured::timed_by` hands its serving wait
+    /// ([`KeptEnd::time_by`]).
     #[must_use]
     pub fn timed_by(mut self, clock: &Arc<dyn Clock>) -> Self {
-        self.clock = Arc::clone(clock);
+        self.time_by(clock);
         self
     }
 
     /// Each caller's turn taking at most `turn`, every read of it waiting
     /// only what is left: the node's `[tuning] receive_turn`, handed in as
-    /// the runtime builds the transport (`Configured::turning_within`).
+    /// the runtime builds the transport (`Configured::turning_within`,
+    /// [`KeptEnd::turn_within`]).
     #[must_use]
-    pub const fn turning_within(mut self, turn: Duration) -> Self {
-        self.turn = turn;
+    pub fn turning_within(mut self, turn: Duration) -> Self {
+        self.turn_within(turn);
         self
     }
 
@@ -236,6 +239,10 @@ impl<C: Open> Serving<C> {
     /// Where nothing is bound ([`Kept::listener`]), the listener could not
     /// be waited on or accepted from, or nothing arrived within `timeout`
     /// (retryable).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the kept connections are this receive's until it returns"
+    )]
     pub fn next<T>(
         &self,
         timeout: Option<Duration>,
@@ -251,6 +258,9 @@ impl<C: Open> Serving<C> {
             }
             Ok(made)
         };
+        // The receive holds the kept connections while it waits on them:
+        // the wait accepts a new peer into them, and a second receive waits
+        // its turn, as the runtime asks one at a time.
         let mut open = self.open.locked();
         let waiting = Wait::new(listener, freed, &self.turned, &self.clock, timeout);
         loop {
@@ -262,7 +272,10 @@ impl<C: Open> Serving<C> {
             else {
                 continue;
             };
-            let connection = &mut open[at];
+            // `at` was found in `open` just now: it is there.
+            let Some(connection) = open.get_mut(at) else {
+                continue;
+            };
             connection.deadline.begin(self.turn, timeout);
             let turned = exchange(&mut connection.open);
             connection.deadline.end();
@@ -308,6 +321,22 @@ impl<C: Open> Clone for Serving<C> {
     }
 }
 
+/// What a technology serving its callers through this keeps for its
+/// Receive Location (`Configured::KEPT`).
+impl<C: Open> KeptEnd for Serving<C> {
+    fn turn_within(&mut self, turn: Duration) {
+        self.turn = turn;
+    }
+
+    fn time_by(&mut self, clock: &Arc<dyn Clock>) {
+        self.clock = Arc::clone(clock);
+    }
+
+    fn bound_by(&self, bind: &dyn Fn() -> Result<(TcpListener, String)>) -> Result<&str> {
+        self.bound(bind)
+    }
+}
+
 impl<C> std::fmt::Debug for Serving<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Serving")
@@ -333,10 +362,9 @@ mod tests {
         broken.send(&[0xff, b'\n']);
         // The good caller calls once the broken one was let go, so the
         // broken turn is the first the receive takes.
-        let after = address.clone();
         let callers = std::thread::spawn(move || {
             let let_go = broken.heard();
-            let mut good = Peer::to(&after);
+            let mut good = Peer::to(&address);
             good.say("fine");
             (let_go, good.heard())
         });
@@ -532,7 +560,12 @@ mod tests {
             .expect("the steady caller")
             .expect("all said");
         assert_eq!(steady.heard(), "ok\n");
-        assert_eq!(serving.clone().turn(), Duration::from_secs(2), "kept");
+        let copy = serving.clone();
+        assert_eq!(
+            (copy.turn(), serving.turn()),
+            (Duration::from_secs(2), Duration::from_secs(2)),
+            "kept"
+        );
     }
 
     #[test]

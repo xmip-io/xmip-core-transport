@@ -159,6 +159,7 @@ impl fmt::Debug for Acknowledgement {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    use xcore::lock::Locked;
 
     #[test]
     fn a_deferred_acknowledgement_hands_the_far_end_its_verdict() {
@@ -170,7 +171,7 @@ mod tests {
         ] {
             let into = Arc::clone(&told);
             let acknowledgement = Acknowledgement::deferred(move |verdict| {
-                into.lock().expect("lock").push(verdict);
+                into.locked().push(verdict);
                 Ok(())
             });
             assert!(acknowledgement.defers());
@@ -178,7 +179,7 @@ mod tests {
             acknowledgement.acknowledge(verdict).expect("told");
         }
         assert_eq!(
-            *told.lock().expect("lock"),
+            *told.locked(),
             [
                 Verdict::Accepted,
                 Verdict::Refused(Refusal::Forbidden),

@@ -8,6 +8,10 @@
 //! its data set lost the C-STORE-RSP of a store refused before the data set
 //! was read, one run in three (2026-10-14). A test that reads each answer
 //! as it comes, or sends only what is answered, never sees that.
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
@@ -16,6 +20,9 @@ use std::time::Duration;
 /// Bytes sent after `head`, unread by a far end that answers `head`:
 /// enough to fill the socket buffers on both sides several times over.
 pub const UNREAD: usize = 4 << 20;
+
+/// The filler is sent a chunk of this many bytes at a time.
+const CHUNK: usize = 64 << 10;
 
 /// Connect to `address`, send `head` and then [`UNREAD`] bytes of `filler`,
 /// shut the write side, and only then hand the connection to `answer` to
@@ -40,10 +47,10 @@ pub fn answered_over_unread<T>(
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .expect("bounding the writes");
-    let chunk = vec![filler; 64 << 10];
+    let chunk = vec![filler; CHUNK];
     let mut sending = || -> std::io::Result<()> {
         stream.write_all(head)?;
-        for _ in 0..UNREAD / chunk.len() {
+        for _ in 0..UNREAD / CHUNK {
             stream.write_all(&chunk)?;
         }
         Ok(())

@@ -15,10 +15,11 @@
 //! 2026-09-09): one datagram carries 65 507 bytes, a mail path canonicalises
 //! line endings, an MLLP block cannot hold its own terminator.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::arrival_identity::ArrivalIdentity;
-use crate::error::{Result, protocol_error};
+use crate::error::{Result, panicked, protocol_error};
 use crate::protocol::Transport;
 use crate::taken::Taken;
 
@@ -203,6 +204,41 @@ pub fn poke(address: &str) {
     drop(crate::socket::connect_tcp(address, Some(UNBLOCK_TIMEOUT)));
 }
 
+/// A name no other far end of this process has, `xmip-loopback-<pid>-<n>`:
+/// for a far end whose address is an object it makes — a Unix domain
+/// socket's path, a named pipe — so two rounds at once make two. The Unix
+/// domain socket and the named pipe each counted their own until
+/// 2026-12-09.
+#[must_use]
+pub fn fresh_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "xmip-loopback-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// A far end bound on this machine, the listener it serves on, and a near
+/// end that reaches it there: `end` makes each from the server it names,
+/// the far one from an ephemeral local port, the near one from the
+/// address `bind` reports. A timing program's two ends; db2, imap,
+/// mariadb, mssql, opc-ua, oracle and smb each wrote it as `ends` until
+/// 2026-12-09.
+///
+/// # Errors
+/// Where the far end could not bind.
+#[cfg(any(test, feature = "test-support"))]
+pub fn ends<T>(
+    end: impl Fn(&str) -> T,
+    bind: impl FnOnce(&T) -> Result<(std::net::TcpListener, String)>,
+) -> Result<(T, std::net::TcpListener, T)> {
+    let far = end("127.0.0.1:0");
+    let (listener, address) = bind(&far)?;
+    let near = end(&address);
+    Ok((far, listener, near))
+}
+
 /// Both ends of one exchange: `take` on a thread of its own, `give` on this
 /// one, and `unblock` when the giving failed, so the taker is released
 /// rather than waited on. Hands back what each end came to, for the caller
@@ -211,7 +247,8 @@ pub fn poke(address: &str) {
 /// subscription, Event Grid to its webhook — is this again, inside, and so
 /// is the System Tests filing an archive through a far end they serve.
 ///
-/// A taking thread that panicked is a failed take.
+/// A taking thread that panicked is a failed take, saying what its panic
+/// said ([`crate::error::panicked`]).
 pub fn both_ends<T: Send, U, E>(
     take: impl FnOnce() -> Result<T> + Send,
     give: impl FnOnce() -> std::result::Result<U, E>,
@@ -225,7 +262,7 @@ pub fn both_ends<T: Send, U, E>(
         }
         let taken = taking
             .join()
-            .unwrap_or_else(|_| Err(protocol_error("the far end's thread panicked")));
+            .unwrap_or_else(|payload| Err(panicked("the far end's thread", &*payload)));
         (given, taken)
     })
 }
@@ -233,8 +270,9 @@ pub fn both_ends<T: Send, U, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
+    use xcore::lock::Locked;
 
     type Letter = Arc<Mutex<Option<Vec<u8>>>>;
 
@@ -276,7 +314,8 @@ mod tests {
         fn take_one(self: Box<Self>) -> Result<Taken> {
             let deadline = std::time::Instant::now() + LOOPBACK_TIMEOUT;
             loop {
-                if let Some(bytes) = self.letter.lock().expect("lock").take() {
+                let dropped = self.letter.locked().take();
+                if let Some(bytes) = dropped {
                     return Ok(Taken::new("mailbox://one", bytes));
                 }
                 if std::time::Instant::now() > deadline {
@@ -310,13 +349,13 @@ mod tests {
 
         /// The letter, kept in the mailbox until it is accepted.
         fn receive_up_to(&self, _most: usize) -> Result<Vec<crate::Arrived>> {
-            let Some(bytes) = self.letter.lock().expect("lock").clone() else {
+            let Some(bytes) = self.letter.locked().clone() else {
                 return Ok(Vec::new());
             };
             let letter = Arc::clone(&self.letter);
             let acknowledgement = crate::Acknowledgement::deferred(move |verdict| {
                 if verdict == crate::Verdict::Accepted {
-                    letter.lock().expect("lock").take();
+                    letter.locked().take();
                 }
                 Ok(())
             });
@@ -359,7 +398,7 @@ mod tests {
             if payload.len() > 8 {
                 return Err(protocol_error("over the mailbox's ceiling"));
             }
-            *self.letter.lock().expect("lock") = Some(payload.to_vec());
+            *self.letter.locked() = Some(payload.to_vec());
             Ok(())
         }
 
@@ -435,5 +474,34 @@ mod tests {
         let error = mailbox.round(b"over the top").expect_err("refused");
         assert!(error.message.starts_with("send failed:"), "{error}");
         assert!(!mailbox.unblocked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_fresh_name_is_this_process_and_never_given_twice() {
+        let (first, second) = (fresh_name(), fresh_name());
+        assert_ne!(first, second);
+        let process = format!("xmip-loopback-{}-", std::process::id());
+        assert!(first.starts_with(&process) && second.starts_with(&process));
+    }
+
+    #[test]
+    fn ends_bind_the_far_end_and_aim_the_near_one_at_it() {
+        let bind = |server: &String| crate::socket::bind_tcp(server);
+        let (far, listener, near) = ends(str::to_owned, bind).expect("bound");
+        assert_eq!(far, "127.0.0.1:0");
+        let bound = listener.local_addr().expect("its address");
+        assert_eq!(near, bound.to_string());
+    }
+
+    #[test]
+    fn a_far_end_thread_that_panicked_is_a_failed_take_saying_why() {
+        let (given, taken) = both_ends(
+            || -> Result<u8> { panic!("the far end fell over") },
+            || Ok::<_, ()>(()),
+            || {},
+        );
+        assert!(given.is_ok());
+        let error = taken.expect_err("panicked");
+        assert!(error.message.contains("the far end fell over"), "{error}");
     }
 }

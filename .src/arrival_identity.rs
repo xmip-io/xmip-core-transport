@@ -57,15 +57,13 @@ impl ArrivalIdentity {
             .copied()
             .filter(|name| taken.observation(name).is_none())
             .collect();
-        if dropped.is_empty() {
-            Ok(())
-        } else {
-            Err(protocol_error(format!(
+        dropped.is_empty().ok_or_else(|| {
+            protocol_error(format!(
                 "the arrival from {} dropped who sent it: {}",
                 taken.origin_uri,
                 dropped.join(", ")
-            )))
-        }
+            ))
+        })
     }
 }
 
@@ -103,7 +101,7 @@ mod tests {
     #[test]
     fn a_named_identity_is_held_to_its_names_and_an_unnamed_one_to_nothing() {
         let peer: SocketAddr = "192.0.2.10:4711".parse().expect("an address");
-        let carried = Taken::new("tcp://192.0.2.10:4711", b"x".to_vec()).from_peer(peer);
+        let carried = Taken::new("tcp://192.0.2.10:4711", b"x".to_vec()).observing_peer(peer);
         let bare = Taken::new("tcp://192.0.2.10:4711", b"x".to_vec());
 
         assert_eq!(carried.observation(PEER_ADDRESS), Some("192.0.2.10:4711"));

@@ -86,12 +86,11 @@ pub fn interface(name: &str) -> Result<(Arc<dyn Radio>, Address)> {
 /// # Errors
 /// Where the two differ, naming both.
 pub fn agreeing(name: &str, setting: &str, said: u16, is: u16) -> Result<()> {
-    if said == is {
-        return Ok(());
-    }
-    Err(protocol_error(format!(
-        "{name} is {is:#06x} on the air, and `{setting}` says {said:#06x}"
-    )))
+    (said == is).ok_or_else(|| {
+        protocol_error(format!(
+            "{name} is {is:#06x} on the air, and `{setting}` says {said:#06x}"
+        ))
+    })
 }
 
 #[cfg(test)]

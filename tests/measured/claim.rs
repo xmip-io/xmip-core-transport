@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use xcore::fastest::FIVE;
 use xcore::latency::spread;
 use xmip_core_transport::claim::{Claimant, Claiming, Memory};
+use xmip_core_transport::error::Result;
 use xmip_core_transport::node::{NodeLocation, NodeStart};
 
 /// A start of the node at `place`, after every start before it.
@@ -44,18 +45,16 @@ fn crowded() -> Memory {
 #[test]
 fn the_removal_costs_no_more_than_a_millisecond_beyond_the_far_end() {
     let me = claimant(0);
-    let beyond = (0..FIVE)
-        .map(|_| {
-            let site = crowded();
-            let before = site.spent();
-            let started = Instant::now();
-            me.recover(&site).expect("recovered");
-            let all = started.elapsed();
-            let far_end = site.spent().saturating_sub(before);
-            assert_eq!(site.names().len(), 70, "thirty removed");
-            all.saturating_sub(far_end)
-        })
-        .collect();
+    let beyond = Vec::from_fn(FIVE, |_| {
+        let site = crowded();
+        let before = site.spent();
+        let started = Instant::now();
+        me.recover(&site).expect("recovered");
+        let all = started.elapsed();
+        let far_end = site.spent().saturating_sub(before);
+        assert_eq!(site.names().len(), 70, "thirty removed");
+        all.saturating_sub(far_end)
+    });
     let beyond = spread("a recovery beyond the far end's own work", beyond);
     assert!(
         beyond.fastest_of_five <= Duration::from_millis(1),
@@ -71,7 +70,10 @@ const ROOM: usize = 64;
 /// [`ROOM`] until none is left, the far end telling nothing and the
 /// stability check deciding: what a file costs beyond the far end's own
 /// work, its listings and each claim's steps there.
-fn burst(count: u32) -> Duration {
+///
+/// # Errors
+/// Where a take failed.
+fn burst(count: u32) -> Result<Duration> {
     let site = Memory::default();
     for file in 0..count {
         site.drop_file(&format!("order-{file:05}.edi"), b"ISA");
@@ -80,10 +82,10 @@ fn burst(count: u32) -> Duration {
     let (before, started) = (site.spent(), Instant::now());
     let mut taken = 0;
     while taken < count as usize {
-        taken += claims.take(&site, ROOM).expect("taken").len();
+        taken += claims.take(&site, ROOM)?.len();
     }
     let all = started.elapsed();
-    all.saturating_sub(site.spent().saturating_sub(before)) / count
+    Ok(all.saturating_sub(site.spent().saturating_sub(before)) / count)
 }
 
 /// A file of a burst of 20,000 costs what one of 2,000 does beyond the far
@@ -95,8 +97,8 @@ fn burst(count: u32) -> Duration {
 fn a_file_of_a_burst_of_twenty_thousand_costs_what_one_of_two_thousand_does() {
     let (mut small, mut large) = (Vec::new(), Vec::new());
     for _ in 0..FIVE {
-        small.push(burst(2_000));
-        large.push(burst(20_000));
+        small.push(burst(2_000).expect("a burst of 2,000 taken"));
+        large.push(burst(20_000).expect("a burst of 20,000 taken"));
     }
     let small = spread("a file of 2,000 beyond the far end", small).fastest_of_five;
     let large = spread("a file of 20,000 beyond the far end", large).fastest_of_five;

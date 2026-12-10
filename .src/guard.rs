@@ -90,24 +90,23 @@ impl Guard {
     /// is that client's alone, so a Location goes on to the next: the
     /// failure is retryable.
     pub fn answer(&self, tcp: TcpStream) -> Result<(tls::GuardedServer, Vec<(String, String)>)> {
-        let waits = |at: &str, e: &std::io::Error| classify(at, e);
         let read = tcp
             .read_timeout()
-            .map_err(|e| waits("reading the wait", &e))?;
+            .map_err(|e| classify("reading the wait", &e))?;
         let write = tcp
             .write_timeout()
-            .map_err(|e| waits("reading the wait", &e))?;
+            .map_err(|e| classify("reading the wait", &e))?;
         let bound = Some(self.handshake);
         tcp.set_read_timeout(bound)
             .and_then(|()| tcp.set_write_timeout(bound))
-            .map_err(|e| waits("bounding the handshake", &e))?;
+            .map_err(|e| classify("bounding the handshake", &e))?;
         let (guarded, peer) = tls::peer::answered(tcp, Arc::clone(&self.config))
             .map_err(|refused| TransportError::retryable(refused.message))?;
         guarded
             .sock
             .set_read_timeout(read)
             .and_then(|()| guarded.sock.set_write_timeout(write))
-            .map_err(|e| waits("putting the Location's wait back", &e))?;
+            .map_err(|e| classify("putting the Location's wait back", &e))?;
         let observed = peer.map_or_default(|peer| observed(&peer));
         Ok((guarded, observed))
     }

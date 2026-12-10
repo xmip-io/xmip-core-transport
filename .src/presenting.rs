@@ -172,6 +172,11 @@ impl Presenting {
 
     /// The first: what a technology that presents one identity presents.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "never empty: `own` and `xmip` hold one identity, `party` refuses none, and \
+                  nothing removes one"
+    )]
     pub fn first(&self) -> &Presented {
         &self.identities[0]
     }
@@ -246,6 +251,11 @@ pub fn presented(presenting: Option<&Presenting>, kept: &str, technology: &str) 
 ///
 /// What [`Secured::as_kind`] refuses for a password, what the presenter
 /// refuses ([`Presented::said`]), and permanent where it says no UTF-8.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "a `Channel` grows the channel binding a mechanism asks for: by reference, as \
+              `Presented::said` takes it"
+)]
 pub fn logged_in(
     login: &Login,
     presenting: Option<&Presenting>,
@@ -274,6 +284,11 @@ pub fn logged_in(
 ///
 /// As [`Presented::said_text`]; and permanent where a Party's or Xmip's
 /// own identity goes out in no form of `frame`: never sent as nothing.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "a `Channel` grows the channel binding a mechanism asks for: by reference, as \
+              `Presented::said` takes it"
+)]
 pub fn said_in(
     presenting: Option<&Presenting>,
     frame: Frame,
@@ -335,7 +350,7 @@ pub fn login_for(
     presenting: &Presenting,
     setting: &str,
 ) -> Result<Option<Login>> {
-    let named = login.as_ref().map_or("", |login| login.user.as_str());
+    let named = login.as_ref().map_or_default(|login| login.user.as_str());
     let user = holder_of(presenting, named, "the password of the user", setting)?;
     Ok(match login {
         Some(login) => Some(login),

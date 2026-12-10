@@ -8,16 +8,17 @@
 //! serves them all, together. FTP and SFTP both stand one up; the accepting
 //! is written here once.
 
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
-use crate::error::{Result, classify};
+use crate::error::{Result, classify, panicked};
 
-/// A listener serving its clients; dropped, it stops accepting, and each
+/// A listener serving its clients. [`Concurrent::stop`] stops the accepting
+/// and waits for it; dropped, it is told to stop and not waited on. Each
 /// client's session ends as the client leaves or its reads time out.
+#[derive(Debug)]
 pub struct Concurrent {
     address: String,
     stopped: Arc<AtomicBool>,
@@ -38,6 +39,7 @@ impl Concurrent {
     ) -> Result<Self> {
         let address = listener
             .local_addr()
+            .map(reached)
             .map_err(|e| classify("reading the listener's address", &e))?
             .to_string();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -55,6 +57,12 @@ impl Concurrent {
                         continue;
                     };
                     let serve = Arc::clone(&serve);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "each client's thread runs on its own until the client leaves; \
+                                  one that could not start drops its client's connection, and \
+                                  the others are served"
+                    )]
                     let _ = std::thread::Builder::new()
                         .name(named.clone())
                         .spawn(move || serve(stream));
@@ -68,23 +76,62 @@ impl Concurrent {
         })
     }
 
-    /// Where clients connect.
+    /// Where clients connect: the loopback, where the listener is on every
+    /// address.
     #[must_use]
     pub fn address(&self) -> &str {
         &self.address
     }
+
+    /// Stop accepting, and wait for the accepting thread to end: what an
+    /// owner shutting down calls, so a far end's port is free when it
+    /// returns.
+    ///
+    /// # Errors
+    /// Where the accepting thread panicked.
+    pub fn stop(mut self) -> Result<()> {
+        self.signal().map_or(Ok(()), |accepting| {
+            accepting
+                .join()
+                .map_err(|payload| panicked("the accepting thread", &*payload))
+        })
+    }
+
+    /// Tell the accepting thread to stop, and hand it back once.
+    fn signal(&mut self) -> Option<JoinHandle<()>> {
+        let accepting = self.accepting.take()?;
+        self.stopped.store(true, Ordering::SeqCst);
+        // The accept waits for a client: one more, through the bounded
+        // throwaway connect, lets it see the stop, so a stop never waits on
+        // the operating system's own schedule.
+        crate::loopback::poke(&self.address);
+        Some(accepting)
+    }
 }
 
+/// Where a client on this machine reaches a listener bound at `local`: the
+/// loopback of its family where it listens on every address. The stop's
+/// wake connects there, as Windows refuses a connect to the unspecified
+/// address (Winsock `connect`, `WSAEADDRNOTAVAIL`), and a stop that could
+/// not wake the accepting would wait on it for good.
+fn reached(local: SocketAddr) -> SocketAddr {
+    let mut reached = local;
+    if local.ip().is_unspecified() {
+        reached.set_ip(if local.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    reached
+}
+
+/// Dropped without [`Concurrent::stop`]: told to stop, never waited on, as
+/// a drop neither blocks nor fails. The accepting thread ends at the wake
+/// the stop sends it, on its own.
 impl Drop for Concurrent {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        // The accept waits for a client: one more lets it see the stop,
-        // through the bounded connect, so a stop never waits on the
-        // operating system's own schedule.
-        let _ = crate::socket::connect_tcp(&self.address, Some(Duration::from_secs(1)));
-        if let Some(accepting) = self.accepting.take() {
-            let _ = accepting.join();
-        }
+        drop(self.signal());
     }
 }
 
@@ -95,11 +142,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_client_is_served_at_once_and_a_drop_stops_the_accepting() {
+    fn every_client_is_served_at_once_and_a_stop_ends_the_accepting() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
         let far = Concurrent::start(listener, "echo", |mut stream| {
             let mut byte = [0];
             if stream.read_exact(&mut byte).is_ok() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a client gone before its echo fails its own read, as the test asserts"
+                )]
                 let _ = stream.write_all(&byte);
             }
         })
@@ -114,6 +165,14 @@ mod tests {
             client.read_exact(&mut back).expect("answered");
             assert_eq!(back[0], at);
         }
-        drop(far);
+        far.stop().expect("the accepting thread ended");
+    }
+
+    #[test]
+    fn a_listener_on_every_address_is_reached_on_the_loopback() {
+        let reached_at = |local: &str| reached(local.parse().expect("an address")).to_string();
+        assert_eq!(reached_at("0.0.0.0:7"), "127.0.0.1:7");
+        assert_eq!(reached_at("[::]:7"), "[::1]:7");
+        assert_eq!(reached_at("192.0.2.4:7"), "192.0.2.4:7");
     }
 }

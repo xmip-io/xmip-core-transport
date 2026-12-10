@@ -139,15 +139,17 @@ impl<L> fmt::Debug for Kept<L> {
 /// # Panics
 /// Where a send or a receive failed, or what arrived is not what was sent.
 #[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test support: a receiver that fails the hold fails the test that held it"
+)]
 pub fn held_across_receives(
     receiver: &(impl crate::Transport + ?Sized),
     address: &str,
     rounds: usize,
     mut send: impl FnMut(&str, &[u8]) -> Result<()> + Send,
 ) {
-    let payloads: Vec<Vec<u8>> = (0..rounds)
-        .map(|round| format!("round {round}").into_bytes())
-        .collect();
+    let payloads = Vec::from_fn(rounds, |round| format!("round {round}").into_bytes());
     std::thread::scope(|scope| {
         let sending = scope.spawn(|| {
             for payload in &payloads {
@@ -157,11 +159,16 @@ pub fn held_across_receives(
         // A receive that found nothing within its timeout is not an error
         // (`Transport::receive`), but a few in a row is a receiver deaf to
         // what was sent.
-        let mut arrived = Vec::new();
-        let mut empty = 0;
+        let mut arrived = Vec::with_capacity(rounds);
+        let mut empty = 0usize;
         while arrived.len() < rounds {
             let taken = receiver.receive().expect("received");
-            empty = if taken.is_empty() { empty + 1 } else { 0 };
+            empty = if taken.is_empty() {
+                // Held under three by the assert below.
+                empty.checked_add(1).expect("fewer than three in a row")
+            } else {
+                0
+            };
             assert!(empty < 3, "receives with nothing, after {arrived:?}");
             for one in taken {
                 arrived.push(one.taken().expect("accepted").bytes);

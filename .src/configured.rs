@@ -26,6 +26,14 @@
 //! 2026-11-16, *Bind at open*): [`Configured::open`] builds and binds
 //! nothing, so a surface validating a Location, or the runtime asking
 //! whether one waits, takes no port.
+//!
+//! What a technology serving its callers keeps for that listener, a
+//! [`KeptEnd`], is handed the node's turn and Clock and bound here once too,
+//! through where [`Configured::KEPT`] says it is kept. Until 2026-12-09 each
+//! such technology wrote its own `turning_within`, `timed_by` and
+//! `listening`.
+
+mod keeping;
 
 use std::time::Duration;
 
@@ -34,6 +42,8 @@ use xcore::settings::{Applies, Fixed, Given, Kind, Presence, Read, Setting, Sett
 use crate::error::Result;
 use crate::node::NodeStart;
 use crate::protocol::Transport;
+
+pub use keeping::{Keeping, KeptEnd};
 
 /// The setting a Location bounds its technology's waits on a far end by.
 pub const TIMEOUT: &str = "timeout";
@@ -311,27 +321,40 @@ pub trait Configured: Transport + Sized {
         Ok(self)
     }
 
+    /// Where this transport keeps what its Receive Location serves its
+    /// callers on, a [`KeptEnd`], and how it binds that listener: what
+    /// [`Configured::turning_within`], [`Configured::timed_by`] and
+    /// [`Configured::listening`] hand on to. `None`, as by default, for a
+    /// technology that keeps none.
+    const KEPT: Option<Keeping<Self>> = None;
+
     /// This transport's receives giving each caller a turn of at most
     /// `turn`, the node's `[tuning] receive_turn`: what the runtime calls
     /// once, after [`Configured::on_node`]. A technology serving its
-    /// callers through [`crate::serving::Serving`] hands it to its serving
-    /// wait ([`crate::serving::Serving::turning_within`]), whose own
+    /// callers through [`crate::serving::Serving`] hands it to what
+    /// [`Configured::KEPT`] names ([`KeptEnd::turn_within`]), whose own
     /// default, [`crate::serving::TURN`], holds otherwise; any other keeps
     /// nothing, as by default.
     #[must_use]
-    fn turning_within(self, _turn: Duration) -> Self {
+    fn turning_within(mut self, turn: Duration) -> Self {
+        if let Some(keeping) = Self::KEPT {
+            (keeping.kept_mut)(&mut self).turn_within(turn);
+        }
         self
     }
 
     /// This transport telling time by `clock`, its node's: what the runtime
     /// calls once, after [`Configured::on_node`]. A technology that decides
     /// on a span counts it on the Clock's monotonic reading (ADR-0068,
-    /// amendment 2026-11-15) — its serving wait's turn
-    /// ([`crate::serving::Serving::timed_by`]), the frames an HTTP/2 peer
-    /// sends in a span — so a test steps the Clock past it with no sleep;
-    /// any other keeps nothing, as by default.
+    /// amendment 2026-11-15) — its serving wait's turn, handed to what
+    /// [`Configured::KEPT`] names ([`KeptEnd::time_by`]), the frames an
+    /// HTTP/2 peer sends in a span — so a test steps the Clock past it with
+    /// no sleep; any other keeps nothing, as by default.
     #[must_use]
-    fn timed_by(self, _clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
+    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
+        if let Some(keeping) = Self::KEPT {
+            (keeping.kept_mut)(&mut self).time_by(clock);
+        }
         self
     }
 
@@ -347,8 +370,9 @@ pub trait Configured: Transport + Sized {
     /// waits on what it keeps ([`crate::kept::Kept`],
     /// [`crate::serving::Serving`]) binds it here, through
     /// [`crate::kept::Kept::bound`], and its receive takes what this bound
-    /// and binds nothing; any other listens on nothing, `None`, as by
-    /// default — one that goes to look, or connects out.
+    /// and binds nothing: what [`Configured::KEPT`] names is bound by the
+    /// bind it names, as by default. Any other listens on nothing, `None`,
+    /// as by default — one that goes to look, or connects out.
     /// Until 2026-11-16 the first receive bound the listener, after the
     /// node had started (open problem 71).
     ///
@@ -356,7 +380,12 @@ pub trait Configured: Transport + Sized {
     /// Where the listener could not be bound: its address taken, not this
     /// machine's, or not one the technology listens at.
     fn listening(&self) -> Result<Option<&str>> {
-        Ok(None)
+        let Some(keeping) = Self::KEPT else {
+            return Ok(None);
+        };
+        (keeping.kept)(self)
+            .bound_by(&|| (keeping.bind)(self))
+            .map(Some)
     }
 }
 
@@ -433,7 +462,7 @@ mod tests {
                 topic: settings.text("topic").to_string(),
                 wait_ms: settings
                     .optional_duration("wait")
-                    .map_or(0, |wait| wait.as_millis()),
+                    .map_or_default(|wait| wait.as_millis()),
                 timeout: None,
             })
         }

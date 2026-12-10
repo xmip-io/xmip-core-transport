@@ -1,6 +1,7 @@
 //! A claimed object held through its receive cycle: told its verdict
 //! once, its claim let go however the cycle ends.
 
+use std::mem::DropGuard;
 use std::sync::Arc;
 
 use crate::acknowledgement::{Acknowledgement, Verdict};
@@ -17,7 +18,6 @@ pub(super) struct Hold {
     /// The claim's name, `<name>.xmip-claim`, and the stamp it was
     /// written with.
     claim: Object,
-    told: bool,
 }
 
 impl Hold {
@@ -36,13 +36,21 @@ impl Hold {
             store,
             object,
             claim,
-            told: false,
         };
-        Acknowledgement::deferred(move |verdict| hold.tell(verdict))
+        // Let go without a verdict: nothing was consumed, and nothing holds
+        // the object now.
+        let guarded = DropGuard::new(hold, |hold| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a claim the store does not let go is kept and let go at the next \
+                          listing (`Claims::let_go`); let go unheard, there is no one to tell"
+            )]
+            let _ = hold.let_go();
+        });
+        Acknowledgement::deferred(move |verdict| DropGuard::dismiss(guarded).tell(verdict))
     }
 
-    fn tell(mut self, verdict: Verdict) -> Result<()> {
-        self.told = true;
+    fn tell(self, verdict: Verdict) -> Result<()> {
         // The object first: a claim let go before it is deleted would let
         // another node read it again.
         let consumed = match verdict {
@@ -63,15 +71,5 @@ impl Hold {
     fn let_go(&self) -> Result<()> {
         let (claim, stamp) = &self.claim;
         self.claims.let_go(&*self.store, claim, stamp)
-    }
-}
-
-impl Drop for Hold {
-    /// Let go without a verdict: nothing was consumed, and nothing holds
-    /// the object now.
-    fn drop(&mut self) {
-        if !self.told {
-            let _ = self.let_go();
-        }
     }
 }

@@ -46,7 +46,8 @@ impl<'a> Wait<'a> {
             freed,
             turned,
             clock,
-            deadline: timeout.map(|timeout| Instant::now() + timeout),
+            // A timeout past what the clock holds waits as long as it takes.
+            deadline: timeout.and_then(|timeout| Instant::now().checked_add(timeout)),
             timeout,
         }
     }
@@ -111,25 +112,32 @@ impl<'a> Wait<'a> {
     fn ready<C: Open>(&self, open: &[Connection<C>], within: Option<Duration>) -> Result<Ready> {
         // A busy connection is not waited on: it answers nothing until its
         // exchange is, so it is reported quiet.
-        let idle: Vec<usize> = (0..open.len())
-            .filter(|&at| !owing(&open[at].open))
-            .collect();
-        let mut sources = Vec::with_capacity(idle.len() + 2);
-        sources.push(self.listener.as_fd());
-        sources.push(self.freed.socket().as_fd());
-        sources.extend(idle.iter().map(|&at| open[at].open.socket().as_fd()));
+        // Judged once: a connection freed meanwhile stays as it was asked.
+        let idle: Vec<bool> = open.iter().map(|kept| !owing(&kept.open)).collect();
+        let mut sources = vec![self.listener.as_fd(), self.freed.socket().as_fd()];
+        sources.extend(
+            open.iter()
+                .zip(&idle)
+                .filter(|&(_, &idle)| idle)
+                .map(|(kept, _)| kept.open.socket().as_fd()),
+        );
         loop {
             match socket::ready(&sources, within) {
                 Ok(said) => {
-                    let mut ready = Ready {
-                        listener: said[0],
-                        freed: said[1],
-                        open: vec![false; open.len()],
-                    };
-                    for (&at, &spoke) in idle.iter().zip(&said[2..]) {
-                        ready.open[at] = spoke;
-                    }
-                    return Ok(ready);
+                    // `said` answers `sources` in their order: the listener,
+                    // the freed word, then each idle connection in its place.
+                    let mut said = said.into_iter();
+                    let listener = said.next().unwrap_or_default();
+                    let freed = said.next().unwrap_or_default();
+                    let open = idle
+                        .iter()
+                        .map(|&idle| idle && said.next().unwrap_or_default())
+                        .collect();
+                    return Ok(Ready {
+                        listener,
+                        freed,
+                        open,
+                    });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(classify("waiting for a peer", &error)),

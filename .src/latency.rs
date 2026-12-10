@@ -12,6 +12,10 @@
 //! milliseconds does. A transport's send or receive against its far end is
 //! held by `xcore::latency::Rounds`, its processor time too. Compiled for
 //! tests only, as [`crate::payload`].
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a fixture that cannot stand fails the test that stood it up"
+)]
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,6 +29,7 @@ use xcore::latency::{Spread, spread};
 /// A plain loopback TCP connection with a thread waiting on its far side:
 /// each [`TcpControl::poke`] is one byte written and the wake it causes
 /// measured.
+#[derive(Debug)]
 pub struct TcpControl {
     near: TcpStream,
     sent: Arc<Mutex<Vec<Instant>>>,
@@ -52,8 +57,10 @@ impl TcpControl {
             while far.read_exact(&mut byte).is_ok() {
                 let now = Instant::now();
                 let stamps = stamps.locked();
+                // Stamped before its byte was written, so never after `now`:
+                // the monotonic clock leaves nothing to saturate.
                 if let Some(sent) = stamps.get(taken.len()) {
-                    taken.push(now - *sent);
+                    taken.push(now.saturating_duration_since(*sent));
                 }
             }
             taken

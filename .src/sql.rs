@@ -2,10 +2,14 @@
 //! [`SqlTransport`], over each technology's [`Wire`] — its dialect, its
 //! client and its far end — and the settings every SQL Location declares
 //! ([`declared`]); where a send target puts its row; the one fixed table a
-//! session answers `SELECT` from; and what the payload column holds, as a
-//! Location declares it. What a receive does with the rows its query read
-//! — each an arrival, consumed by the Location's `accept` statement after
-//! its cycle — is [`accept`].
+//! far end's session answers `SELECT` from, what it reports the client did
+//! ([`Event`]) and how it answers ([`Answer`]); and what the payload column
+//! holds, as a Location declares it. What a receive does with the rows its
+//! query read — each an arrival, consumed by the Location's `accept`
+//! statement after its cycle — is [`accept`]. The MySQL family's wire,
+//! `MariaDB`'s and MySQL's, is written once too, a member naming only what
+//! is its own: `family`, over the login seams of `plugins` (the `mariadb`
+//! feature).
 //!
 //! SQL itself — the dialect, the INSERT written and taken apart, a
 //! literal, a statement's verb — is `xmip-core-library-sql`'s, one copy
@@ -29,6 +33,8 @@ use crate::taken::Taken;
 
 pub mod accept;
 pub mod declared;
+#[cfg(feature = "mariadb")]
+pub mod family;
 #[cfg(feature = "mariadb")]
 pub mod plugins;
 pub mod sql_transport;
@@ -171,16 +177,15 @@ pub fn destination<'a>(
     server: &'a str,
     database: &'a str,
 ) -> Result<Destination<'a>> {
-    let refused = || {
-        TransportError::permanent(format!(
-            "{target:?} is not database/table/column or table/column"
-        ))
-    };
+    const NAMED: &str = "database/table/column or table/column";
+    let refused = || TransportError::permanent(format!("{target:?} is not {NAMED}"));
     let (server, named) = match Target::naming_server(schemes, target) {
         Some(named) => (named.authority(), named),
         None => (server, Target::relative(target)),
     };
-    let segments = named.segments().map_err(|_| refused())?;
+    let segments = named.segments().map_err(|empty| {
+        TransportError::permanent(format!("{target:?} is not {NAMED}: {empty}"))
+    })?;
     let (database, table, column) = match segments.as_slice() {
         [database, table, column] => (*database, *table, *column),
         [table, column] => (database, *table, *column),
@@ -225,47 +230,68 @@ pub trait Inserted {
     fn inserted(self) -> Option<Taken>;
 }
 
+/// What the client did, as a far end's session reports it: the same for
+/// every technology's far end. SQL Server, Oracle Database and Db2 each
+/// wrote it until 2026-12-09.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The client ran a SELECT; here it is.
+    Selected(String),
+    /// The client inserted one value; here is the Stream.
+    Inserted(Taken),
+    /// The client ran something else; here it is.
+    Executed(String),
+}
+
+impl Inserted for Event {
+    fn inserted(self) -> Option<Taken> {
+        match self {
+            Self::Inserted(arrived) => Some(arrived),
+            Self::Selected(_) | Self::Executed(_) => None,
+        }
+    }
+}
+
+/// How a far end's session answers a statement: rows; done; or refused, in
+/// its technology's own terms, a `Refusal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer<Refusal> {
+    /// These columns and rows.
+    Rows {
+        columns: Vec<String>,
+        rows: Rows<String>,
+    },
+    /// Done, this many rows touched.
+    Complete(u64),
+    /// Refused.
+    Error(Refusal),
+}
+
 /// The next value the client inserts, or `None` when it closed; every
 /// other event `next` reports is answered on the way and passed over.
 ///
 /// # Errors
 /// As `next`.
 pub fn next_insert<E: Inserted>(
-    mut next: impl FnMut() -> crate::error::Result<Option<E>>,
-) -> crate::error::Result<Option<Taken>> {
-    loop {
-        match next()? {
-            Some(event) => {
-                if let Some(arrived) = event.inserted() {
-                    return Ok(Some(arrived));
-                }
-            }
-            None => return Ok(None),
+    mut next: impl FnMut() -> Result<Option<E>>,
+) -> Result<Option<Taken>> {
+    while let Some(event) = next()? {
+        if let Some(arrived) = event.inserted() {
+            return Ok(Some(arrived));
         }
     }
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     use ::sql::TSQL;
 
     const SCHEMES: &[&str] = &["example", "alias"];
-
-    enum Event {
-        Selected,
-        Inserted(Taken),
-    }
-
-    impl Inserted for Event {
-        fn inserted(self) -> Option<Taken> {
-            match self {
-                Self::Inserted(arrived) => Some(arrived),
-                Self::Selected => None,
-            }
-        }
-    }
 
     #[test]
     fn a_binary_column_takes_every_stream_as_bytes_even_utf8() {
@@ -297,13 +323,13 @@ mod tests {
         );
         let refused = utf8.literal(&[0xff, 0xfe], &TSQL).expect_err("not UTF-8");
         assert!(refused.message.contains("utf-8"), "{refused}");
-        assert!(utf8.literal(b"a\0row", &TSQL).is_err(), "a NUL");
+        assert_matches!(utf8.literal(b"a\0row", &TSQL), Err(_), "a NUL");
         let utf16 = Column::Text(Form::Utf16Le);
         assert_eq!(utf16.literal(&[0x41, 0], &TSQL).expect("UTF-16LE"), "N'A'");
         assert_eq!(utf16.bytes("A", &TSQL).expect("encoded"), [0x41, 0]);
         assert_eq!(utf16.stored(Literal::Text("A".into())), [0x41, 0]);
         assert_eq!(utf16.stored(Literal::Bytes(vec![0xff])), [0xff]);
-        assert!(utf16.literal(b"A", &TSQL).is_err(), "an odd length");
+        assert_matches!(utf16.literal(b"A", &TSQL), Err(_), "an odd length");
     }
 
     #[test]
@@ -374,11 +400,12 @@ mod tests {
         let mut events = vec![
             None,
             Some(Event::Inserted(Taken::new("sql://one", b"row"))),
-            Some(Event::Selected),
+            Some(Event::Executed("DELETE FROM inbox".to_string())),
+            Some(Event::Selected("SELECT 1".to_string())),
         ];
         let mut next = || Ok(events.pop().flatten());
         let first = next_insert(&mut next).expect("insert").expect("one");
         assert_eq!(first.bytes, b"row");
-        assert!(next_insert(&mut next).expect("closed").is_none());
+        assert_matches!(next_insert(&mut next).expect("closed"), None);
     }
 }

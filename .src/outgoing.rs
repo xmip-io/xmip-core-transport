@@ -21,6 +21,12 @@
 //! reuse carries the exchange again on a new one (`crate::pool`), so a body
 //! is opened afresh by every [`Outgoing::reader`]: from the Ledger again,
 //! or from the bytes held, never from what an earlier attempt left.
+//!
+//! The body read so, held to its length, is `outgoing/reader.rs`'s.
+
+mod reader;
+
+pub use reader::Reader;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -29,10 +35,12 @@ use std::io::{self, Read, Write};
 use context::MessageContext;
 
 use crate::error::{Result, TransportError, classify};
+use reader::{fill, unread};
 
-/// The bytes a streamed body is written on in, as the standard library's
-/// own copy does.
-const PIECE: usize = 8 * 1024;
+/// The bytes a streamed body is written on in: a 100 KB file in two writes,
+/// where pieces of 8 KiB, as the standard library's own copy takes, made it
+/// thirteen (the 2026-12-09 performance hunt).
+const PIECE: usize = 64 * 1024;
 
 /// What opens a streamed body from its start.
 type Open<'a> = Box<dyn Fn() -> io::Result<Box<dyn Read + 'a>> + 'a>;
@@ -222,11 +230,7 @@ impl<'a> Outgoing<'a> {
             Body::Held(bytes) => Box::new(*bytes),
             Body::Opened(open) => open().map_err(|failed| unread(&failed))?,
         };
-        Ok(Reader {
-            body,
-            length: self.length,
-            read: 0,
-        })
+        Ok(Reader::new(body, self.length))
     }
 
     /// The body whole, in memory: what a technology whose protocol needs it
@@ -279,6 +283,22 @@ impl<'a> Outgoing<'a> {
         })
     }
 
+    /// The body written to `sink` as [`Outgoing::write_to`] writes it, and
+    /// `sink` flushed: a send whose far end reads the stream it is handed —
+    /// a TCP connection, a Unix domain socket, a named pipe, each of which
+    /// wrote these lines before 2026-12-09. How many bytes were written, its
+    /// length.
+    ///
+    /// # Errors
+    /// As [`Outgoing::write_to`], or `sink` refused the flush, judged as
+    /// [`classify`] judges it.
+    pub fn deliver_to<W: Write + ?Sized>(&self, sink: &mut W) -> Result<u64> {
+        let written = self.write_to(sink)?;
+        sink.flush()
+            .map_err(|failed| classify("flushing the body", &failed))?;
+        Ok(written)
+    }
+
     /// The body handed to `each` a piece of `size` bytes at a time as it is
     /// read — the last piece shorter, an empty body one empty piece — never
     /// whole: what a technology whose protocol writes in requests of its own
@@ -301,36 +321,27 @@ impl<'a> Outgoing<'a> {
             return Ok(self.length);
         }
         let mut reader = self.reader()?;
+        // No more room than the body takes: a piece the size of a short
+        // body reads it whole, and the read after it finds the end.
+        let size = usize::try_from(self.length).map_or(size, |length| size.min(length.max(1)));
         let mut piece = vec![0u8; size];
-        let mut handed = 0u64;
+        let mut first = true;
         loop {
             let taken = fill(&mut reader, &mut piece)?;
-            if handed == 0 {
+            if first {
                 self.going()?;
             }
-            if taken > 0 || handed == 0 {
-                each(&piece[..taken])?;
+            if !taken.is_empty() || first {
+                each(taken)?;
             }
-            handed += taken as u64;
-            if taken < size {
-                return Ok(handed);
+            first = false;
+            // A piece comes back short only where the reader found the body
+            // ended at its length, so what was handed on is that length.
+            if taken.len() < size {
+                return Ok(self.length);
             }
         }
     }
-}
-
-/// As much of `reader` as fills `piece`: less only at its end.
-fn fill(reader: &mut Reader<'_>, piece: &mut [u8]) -> Result<usize> {
-    let mut filled = 0;
-    while filled < piece.len() {
-        match reader.read(&mut piece[filled..]) {
-            Ok(0) => break,
-            Ok(taken) => filled += taken,
-            Err(failed) if failed.kind() == io::ErrorKind::Interrupted => {}
-            Err(failed) => return Err(unread(&failed)),
-        }
-    }
-    Ok(filled)
 }
 
 impl fmt::Debug for Outgoing<'_> {
@@ -345,59 +356,6 @@ impl fmt::Debug for Outgoing<'_> {
     }
 }
 
-/// A body read from its start, held to its length: it ends where the
-/// length does, and says so in words where the body ends sooner or runs on.
-pub struct Reader<'a> {
-    body: Box<dyn Read + 'a>,
-    length: u64,
-    read: u64,
-}
-
-impl Read for Reader<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        let left = self.length - self.read;
-        if left == 0 {
-            // Asked past its length: the body must end here too.
-            let mut probe = [0u8; 1];
-            return match self.body.read(&mut probe)? {
-                0 => Ok(0),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the body runs on past its {} bytes", self.length),
-                )),
-            };
-        }
-        let most = out.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-        let taken = self.body.read(&mut out[..most])?;
-        if taken == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the body ended after {} of its {} bytes",
-                    self.read, self.length
-                ),
-            ));
-        }
-        self.read += taken as u64;
-        Ok(taken)
-    }
-}
-
-/// A body's read that failed: permanent where its bytes are not the ones
-/// kept, retryable where they could not be reached — Xmip Storage not
-/// answering is no verdict on the Message.
-fn unread(failed: &io::Error) -> TransportError {
-    let message = format!("the Message could not be read: {failed}");
-    if failed.kind() == io::ErrorKind::InvalidData {
-        TransportError::permanent(message)
-    } else {
-        TransportError::retryable(message)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,9 +367,7 @@ mod tests {
     fn opened(length: usize, opens: &Cell<usize>) -> Outgoing<'_> {
         Outgoing::new(length as u64, move || {
             opens.set(opens.get() + 1);
-            let bytes: Vec<u8> = (0..length)
-                .map(|at| u8::try_from(at % 251).unwrap_or_default())
-                .collect();
+            let bytes = Vec::from_fn(length, |at| u8::try_from(at % 251).unwrap_or_default());
             Ok(Box::new(io::Cursor::new(bytes)))
         })
     }
@@ -433,7 +389,7 @@ mod tests {
         let mut first = Vec::new();
         assert_eq!(
             outgoing.write_to(&mut first).expect("written"),
-            3 * 8192 + 17
+            3 * PIECE as u64 + 17
         );
         let mut again = Vec::new();
         outgoing.write_to(&mut again).expect("written again");
@@ -470,7 +426,10 @@ mod tests {
         let short = Outgoing::new(9, || Ok(Box::new(&b"short"[..])));
         let refused = short.write_to(&mut Vec::new()).expect_err("short");
         assert!(!refused.retryable);
-        assert!(refused.message.contains("after 5 of its 9"), "{refused}");
+        assert!(
+            refused.message.contains("4 bytes short of its 9"),
+            "{refused}"
+        );
         let long = Outgoing::new(2, || Ok(Box::new(&b"longer"[..])));
         let refused = long.gather().expect_err("long");
         assert!(refused.message.contains("runs on past its 2"), "{refused}");
@@ -534,5 +493,47 @@ mod tests {
         let opens = Cell::new(0);
         let failed = opened(10, &opens).write_to(&mut Reset).expect_err("reset");
         assert!(failed.retryable && failed.message.contains("writing the body"));
+    }
+
+    #[test]
+    fn a_delivered_body_is_flushed_and_a_refused_flush_is_its_failure() {
+        struct Buffered {
+            pending: Vec<u8>,
+            flushed: Vec<u8>,
+            refuses: bool,
+        }
+        impl Write for Buffered {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.pending.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                if self.refuses {
+                    return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+                }
+                self.flushed.append(&mut self.pending);
+                Ok(())
+            }
+        }
+        let mut sink = Buffered {
+            pending: Vec::new(),
+            flushed: Vec::new(),
+            refuses: false,
+        };
+        assert_eq!(
+            Outgoing::held(b"ISA")
+                .deliver_to(&mut sink)
+                .expect("delivered"),
+            3
+        );
+        assert_eq!(
+            (sink.flushed.as_slice(), sink.pending.len()),
+            (&b"ISA"[..], 0)
+        );
+        sink.refuses = true;
+        let failed = Outgoing::held(b"GS")
+            .deliver_to(&mut sink)
+            .expect_err("refused");
+        assert!(failed.retryable && failed.message.contains("flushing the body"));
     }
 }
