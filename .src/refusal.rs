@@ -1,6 +1,6 @@
-//! Whether a send was refused on its way: the one fact the Firewall
-//! Report's record of attempts needs from a failure (ADR-0072, amendment
-//! 2026-12-08; the owner, 2026-12-08: *Open and closed, what are Xmip
+//! Whether a send was refused on its way: the one fact the Firewall &
+//! Proxy Report's record of attempts needs from a failure (ADR-0072,
+//! amendment 2026-12-08; the owner, 2026-12-08: *Open and closed, what are Xmip
 //! banging*).
 //!
 //! A [`TransportError`](crate::error::TransportError) keeps its message and
