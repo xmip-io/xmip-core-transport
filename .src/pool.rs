@@ -43,10 +43,11 @@ pub trait Pooled: Send {
 /// the pool to. A session is taken for one exchange and put back after, so
 /// sends on several threads each have one and nothing waits on another's
 /// answer. One that fails on reuse — the far end closed it, restarted, or
-/// timed it out — is dropped, and the exchange goes again on a new one: at
+/// timed it out — is dropped, and the exchange goes again on a new one by `exchange`: at
 /// least once, as every send in Xmip is. A send that is not idempotent can
 /// therefore be carried twice where the first attempt reached the far end
-/// and only its answer was lost.
+/// and only its answer was lost. Use [`Pool::exchange_once`] to leave retry
+/// decisions to the caller.
 pub struct Pool<S, K = String> {
     kept: Arc<Mutex<BTreeMap<K, Vec<S>>>>,
     opened: Arc<AtomicUsize>,
@@ -102,15 +103,54 @@ impl<S: Pooled, K: Ord> Pool<S, K> {
         K: Borrow<Q>,
         Q: Ord + ToOwned<Owned = K> + ?Sized,
     {
-        if let Some(mut session) = self.take(key)
-            && let Ok(done) = exchange(&mut session)
+        if let Some(session) = self.take(key)
+            && let Ok(done) = self.run(key, session, &mut exchange)
         {
-            self.put_back(key, session);
             return Ok(done);
         }
+        let session = self.fresh(open)?;
+        self.run(key, session, exchange)
+    }
+
+    /// Borrow a usable session or open one, then attempt the exchange once.
+    /// A lost reply may follow a successful write. Never replay it here.
+    ///
+    /// # Errors
+    /// Return an opening or exchange failure and discard the failed session.
+    pub fn exchange_once<Q, T>(
+        &self,
+        key: &Q,
+        open: impl FnOnce() -> Result<S>,
+        exchange: impl FnOnce(&mut S) -> Result<T>,
+    ) -> Result<T>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ToOwned<Owned = K> + ?Sized,
+    {
+        let session = match self.take(key) {
+            Some(kept) => kept,
+            None => self.fresh(open)?,
+        };
+        self.run(key, session, exchange)
+    }
+
+    fn fresh(&self, open: impl FnOnce() -> Result<S>) -> Result<S> {
         self.let_go_unusable();
-        let mut session = open()?;
+        let session = open()?;
         self.opened.fetch_add(1, Ordering::Relaxed);
+        Ok(session)
+    }
+
+    fn run<Q, T>(
+        &self,
+        key: &Q,
+        mut session: S,
+        exchange: impl FnOnce(&mut S) -> Result<T>,
+    ) -> Result<T>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ToOwned<Owned = K> + ?Sized,
+    {
         let done = exchange(&mut session)?;
         self.put_back(key, session);
         Ok(done)
