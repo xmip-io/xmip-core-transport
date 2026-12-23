@@ -17,8 +17,8 @@
 //! body is held to its length: one that ends short of it, or runs on past
 //! it, is refused in words, never sent as another body.
 //!
-//! **Read from its start as often as asked.** A kept session that fails on
-//! reuse carries the exchange again on a new one (`crate::pool`), so a body
+//! **Read from its start as often as asked.** Where replay is allowed,
+//! a failed exchange can run again on a new session (`crate::pool`). A body
 //! is opened afresh by every [`Outgoing::reader`]: from the Ledger again,
 //! or from the bytes held, never from what an earlier attempt left.
 //!
@@ -29,6 +29,7 @@ mod reader;
 pub use reader::Reader;
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::io::{self, Read, Write};
 
@@ -45,9 +46,23 @@ const PIECE: usize = 64 * 1024;
 /// What opens a streamed body from its start.
 type Open<'a> = Box<dyn Fn() -> io::Result<Box<dyn Read + 'a>> + 'a>;
 
+/// Evidence available when a Send Location returns an error. Retry policy
+/// is independent. A successful return takes precedence over this evidence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Delivery {
+    /// No handoff reported by the transport.
+    #[default]
+    NotSent,
+    /// The peer explicitly refused this attempt.
+    Rejected,
+    /// The peer may have acted but the sender cannot prove the outcome.
+    Unconfirmed,
+}
+
 /// One send's body and key.
 pub struct Outgoing<'a> {
     length: u64,
+    delivery: Option<&'a Cell<Delivery>>,
     body: Body<'a>,
     key: Option<&'a str>,
     /// Its claim's fence ([`Outgoing::fenced`]).
@@ -70,12 +85,27 @@ enum Body<'a> {
 }
 
 impl<'a> Outgoing<'a> {
+    /// Report evidence to the caller for this attempt only.
+    #[must_use]
+    pub const fn reporting(mut self, evidence: &'a Cell<Delivery>) -> Self {
+        self.delivery = Some(evidence);
+        self
+    }
+
+    /// Update the known outcome as the transport crosses the handoff point.
+    pub fn report(&self, evidence: Delivery) {
+        if let Some(cell) = self.delivery {
+            cell.set(evidence);
+        }
+    }
+
     /// `length` bytes, read from their start by every call of `open`.
     #[must_use]
     pub fn new(length: u64, open: impl Fn() -> io::Result<Box<dyn Read + 'a>> + 'a) -> Self {
         Self {
             length,
             body: Body::Opened(Box::new(open)),
+            delivery: None,
             key: None,
             fence: 0,
             still: None,
@@ -91,6 +121,7 @@ impl<'a> Outgoing<'a> {
         Self {
             length: bytes.len() as u64,
             body: Body::Held(bytes),
+            delivery: None,
             key: None,
             fence: 0,
             still: None,
