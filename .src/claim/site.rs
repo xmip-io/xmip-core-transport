@@ -42,6 +42,11 @@ pub enum Restore {
 
 /// One location of the file family, as a claim needs it.
 pub trait ClaimSite {
+    /// A Ledger-backed drop directory reserves an ID in its atomic rename.
+    fn publications(&self) -> crate::sharing::Publications {
+        crate::sharing::Publications::default()
+    }
+
     /// What says an artifact is unchanged: a length and a modification
     /// time, as the far end gives them.
     type Stamp: Clone + Eq + Send + 'static;

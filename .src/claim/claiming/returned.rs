@@ -127,17 +127,35 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         self.inner.held.locked().values().cloned().collect()
     }
 
-    /// Every claim an earlier start of this claimant's node still holds at
-    /// `site` returned, and every turn such a start left removed: the node
-    /// started again, so whatever an earlier start held, nothing holds now;
-    /// what this start holds through another Location is left
-    /// ([`super::super::Claimant::recover`]). One whose dropped name a newer
-    /// artifact has taken is held until the name is free.
+    /// Consume committed claims of an earlier start of this node and
+    /// return the rest once their dropped names are free.
     ///
     /// # Errors
-    /// Where `site` could not be listed.
+    /// The site, reserved ID or publication decision could not be read,
+    /// or the site could not remove a committed claim.
     pub fn recover<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) -> Result<()> {
+        self.recover_with(site, |name| match crate::claim::claim_message(name)? {
+            Some(id) => site.publications().committed(id),
+            None => Ok(false),
+        })
+    }
+
+    /// Finish an earlier start's acknowledgement only if the caller confirms
+    /// publication for that exact claim. An unknown result keeps the claim
+    /// intact until recovery can consult the Ledger again.
+    ///
+    /// # Errors
+    /// Listing, checking a publication or deleting an accepted claim failed.
+    pub fn recover_with<P: ClaimSite<Stamp = S> + ?Sized>(
+        &self,
+        site: &P,
+        mut published: impl FnMut(&str) -> Result<bool>,
+    ) -> Result<()> {
         for claimed in self.inner.claimant.recover(site)? {
+            if published(&claimed)? {
+                site.delete(&claimed)?;
+                continue;
+            }
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "one that cannot go back now is held with why, visible as such \
@@ -160,4 +178,34 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
 /// it.
 fn held_because(why: &str, claimed: &str) -> String {
     format!("{why}; held as {claimed} and returned once its name is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claim::{Claimant, Memory};
+    use crate::{NodeLocation, NodeStart};
+
+    #[test]
+    fn recovery_consumes_only_the_confirmed_claim_even_if_its_name_was_reused() {
+        let site = Memory::default();
+        let owner = |start| Claimant::of(&NodeStart::new(NodeLocation::new("one"), start));
+        let previous = owner(1);
+        let accepted = previous.claimed("order.edi");
+        let pending = previous.claimed("another.edi");
+        site.drop_file(&accepted, b"already accepted");
+        site.drop_file(&pending, b"pending");
+        site.drop_file("order.edi", b"new order");
+        let next = Claiming::new(owner(2));
+        let unavailable = |_: &str| Err(TransportError::permanent("Ledger unavailable"));
+        assert!(next.recover_with(&site, unavailable).is_err());
+        assert!(site.names().contains(&accepted));
+        assert!(site.names().contains(&pending));
+        next.recover_with(&site, |name| Ok(name == accepted))
+            .expect("reconciled");
+        let names = site.names();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains("order.edi"));
+        assert!(names.contains("another.edi"));
+    }
 }

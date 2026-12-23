@@ -106,6 +106,12 @@ impl TimeoutKept for Duration {
 
 /// A transport technology a Location can be configured with.
 pub trait Configured: Transport + Sized {
+    /// Attach the node's publication lookup before crash recovery.
+    #[must_use]
+    fn with_publications(self, _lookup: crate::sharing::Publications) -> Self {
+        self
+    }
+
     /// Every setting this technology takes beyond the Location's address —
     /// an empty list when it takes none — with `technology` its module name,
     /// `env!("CARGO_PKG_NAME")`.

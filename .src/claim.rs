@@ -41,7 +41,7 @@ use crate::error::Result;
 
 pub(crate) use claimant::Recovering;
 pub use claimant::{
-    Claim, Claimant, MARK, TURN, claim_of, is_claimed, is_turn, may_arrive, turn_of,
+    Claim, Claimant, MARK, TURN, claim_message, claim_of, is_claimed, is_turn, may_arrive, turn_of,
 };
 pub use claiming::{Claiming, Held, Taken};
 #[cfg(any(test, feature = "test-support"))]

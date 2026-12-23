@@ -41,6 +41,8 @@ use crate::taken::Taken;
 /// what arrived until the runtime gives the [`Acknowledgement`] its
 /// [`Verdict`] after the whole receive cycle (runtime-model section 5).
 pub struct Arrived {
+    /// Reserved locally during the atomic claim, never read from a Stream header.
+    pub reserved_message: Option<xcore::MessageId>,
     pub origin_uri: String,
     body: Box<dyn Read + Send>,
     headers: Headers,
@@ -63,6 +65,7 @@ impl Arrived {
             body: Box::new(body),
             headers: Headers::default(),
             observed: Vec::new(),
+            reserved_message: None,
             arriving: Arriving::Pushed,
             acknowledgement,
         }

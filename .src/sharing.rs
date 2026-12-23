@@ -25,6 +25,11 @@ pub type Thing = Arc<dyn Any + Send + Sync>;
 
 /// What the Locations of one node share.
 pub trait Sharing: Send + Sync {
+    /// Committed input decisions available to recovering Locations.
+    fn publications(&self) -> Publications {
+        Publications::default()
+    }
+
     /// The one thing of `kind` kept under `name` for every Location of this
     /// node that names it, `make` making it for the first that asks. `make`
     /// is called with the sharing held, so what it makes opens nothing until
@@ -49,7 +54,53 @@ impl dyn Sharing {
 /// life: what the runtime hands every transport it builds on the node.
 #[derive(Default)]
 pub struct Shared {
+    publications: Publications,
     kept: Mutex<BTreeMap<TypeId, BTreeMap<String, Thing>>>,
+}
+
+type Lookup = dyn Fn(xcore::MessageId) -> crate::Result<bool> + Send + Sync;
+
+/// The node's Ledger lookup, absent for standalone transports.
+#[derive(Clone, Default)]
+pub struct Publications(Option<Arc<Lookup>>);
+
+impl fmt::Debug for Publications {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Publications")
+            .field(&self.available())
+            .finish()
+    }
+}
+
+impl Publications {
+    /// Whether a new claim can carry an input ID.
+    #[must_use]
+    pub fn available(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Check a claim before consuming or returning it.
+    ///
+    /// # Errors
+    /// Without a decision the claim must remain in place.
+    pub fn committed(&self, id: xcore::MessageId) -> crate::Result<bool> {
+        let lookup = self.0.as_ref().ok_or_else(|| {
+            crate::TransportError::retryable("Ledger unavailable for file recovery")
+        })?;
+        lookup(id)
+    }
+}
+
+impl Shared {
+    /// Share a publication lookup with the node's Locations.
+    pub fn checking(
+        lookup: impl Fn(xcore::MessageId) -> crate::Result<bool> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            publications: Publications(Some(Arc::new(lookup))),
+            ..Self::default()
+        }
+    }
 }
 
 impl fmt::Debug for Shared {
@@ -61,11 +112,18 @@ impl fmt::Debug for Shared {
             .flat_map(BTreeMap::keys)
             .cloned()
             .collect();
-        f.debug_struct("Shared").field("names", &names).finish()
+        f.debug_struct("Shared")
+            .field("names", &names)
+            .field("publications", &self.publications)
+            .finish()
     }
 }
 
 impl Sharing for Shared {
+    fn publications(&self) -> Publications {
+        self.publications.clone()
+    }
+
     fn shared(&self, kind: TypeId, name: &str, make: &dyn Fn() -> Thing) -> Thing {
         let mut kept = self.kept.locked();
         let named = kept.entry(kind).or_default();

@@ -16,6 +16,10 @@
 //! order.edi.xmip-claim.xmip%3A%2F%2F%2F<cluster>%2Fnode%2F<node>~<start>.1790000000123456789
 //! ```
 //!
+//! A Ledger-backed File claim inserts another `~` and the reserved
+//! Message ID in 32 hexadecimal digits before the time separator.
+//! This suffix identifies the publication and is outside the claimant.
+//!
 //! **A start lets go of what its node's earlier starts left, and of
 //! nothing its own start holds** (ADR-0024, amendment 2026-11-22; the
 //! owner, *Do them all*): a Location built while another of the same start
@@ -131,7 +135,13 @@ impl Claimant {
         if !site.take_turn(&turn, &self.0)? {
             return Ok(None);
         }
-        let claimed = self.claimed(dropped);
+        let claimed = if site.publications().available() {
+            use xcore::IdGenerator;
+            let id = xcore::UuidV7Generator.next_u128();
+            Self(format!("{}{START}{id:032x}", self.0)).claimed(dropped)
+        } else {
+            self.claimed(dropped)
+        };
         let renamed = match still() {
             Ok(true) => site.rename(dropped, &claimed),
             other => other,
@@ -231,10 +241,39 @@ pub fn turn_of(dropped: &str) -> String {
 /// The claim `name` records; nothing where it records none.
 #[must_use]
 pub fn claim_of(name: &str) -> Option<Claim<'_>> {
+    parts(name).map(|(claim, _)| claim)
+}
+
+/// Read the reserved Message ID from a temporary File claim.
+///
+/// # Errors
+/// A damaged ID gives no authority to release the claim.
+pub fn claim_message(name: &str) -> Result<Option<xcore::MessageId>> {
+    let Some((_, Some(raw))) = parts(name) else {
+        return Ok(None);
+    };
+    let invalid = || crate::error::protocol_error("invalid Message ID in File claim");
+    if raw.len() != 32 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    Ok(Some(xcore::MessageId::new(
+        u128::from_str_radix(raw, 16).map_err(|_bad_id| invalid())?,
+    )))
+}
+
+fn parts(name: &str) -> Option<(Claim<'_>, Option<&str>)> {
     let (dropped, claimed) = name.rsplit_once(MARK)?;
     let (claimant, nanos) = claimed.split_once('.')?;
     let read = !dropped.is_empty() && !claimant.is_empty() && digits(nanos);
-    read.then_some(Claim { dropped, claimant })
+    let (claimant, message) = match claimant.split_once(START) {
+        Some((_, rest)) if rest.contains(START) => {
+            let (_, id) = rest.split_once(START)?;
+            let holder = claimant.strip_suffix(id)?.strip_suffix(START)?;
+            (holder, Some(id))
+        }
+        _ => (claimant, None),
+    };
+    read.then_some((Claim { dropped, claimant }, message))
 }
 
 /// Whether `run` is a number a name carries: one digit or more, and
