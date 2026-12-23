@@ -13,6 +13,7 @@
 
 mod connection;
 mod datagram;
+pub(crate) mod probe;
 
 pub use connection::{Connection, settle};
 pub use datagram::{bind_multicast, bind_udp, hold, multicast_group, receive_datagram};
@@ -29,7 +30,7 @@ use crate::error::{Result, TransportError, classify};
 /// # Errors
 /// Where the address is taken, malformed, or not permitted, naming it.
 pub fn bind_tcp(bind: &str) -> Result<(TcpListener, String)> {
-    let listener = TcpListener::bind(bind).map_err(|e| unbound("the listener", bind, &e))?;
+    let listener = probe::bind(bind).map_err(|e| unbound("the listener", bind, &e))?;
     let local = listener
         .local_addr()
         .map_err(|e| classify("reading the bound address", &e))?;

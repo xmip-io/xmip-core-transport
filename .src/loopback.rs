@@ -153,7 +153,7 @@ pub trait Loopback: Transport + Send + Sync {
         if self.exchanges_in_order() {
             return self.round_in_order(payload);
         }
-        let far = self.far_end()?;
+        let far = crate::socket::probe::far_end(|| self.far_end())?;
         let address = far.address().to_string();
         let datagram = far.datagram();
         let (sent, taken) = both_ends(
@@ -183,7 +183,7 @@ pub trait Loopback: Transport + Send + Sync {
     /// Where either end failed, or what was taken back is not what was
     /// sent.
     fn round_in_order(&self, payload: &[u8]) -> Result<Taken> {
-        let far = self.far_end()?;
+        let far = crate::socket::probe::far_end(|| self.far_end())?;
         self.send_to(far.address(), payload)?;
         let arrived = far.take_one()?;
         if arrived.bytes != payload {
