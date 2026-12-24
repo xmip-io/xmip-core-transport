@@ -57,6 +57,9 @@ pub enum Delivery {
     Rejected,
     /// The peer may have acted but the sender cannot prove the outcome.
     Unconfirmed,
+    /// The peer may have acted and a second attempt could repeat an
+    /// irreversible operation. Stop before retry or another Location.
+    UnconfirmedNoReplay,
 }
 
 /// One send's body and key.

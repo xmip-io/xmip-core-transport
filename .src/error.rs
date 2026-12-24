@@ -43,6 +43,7 @@ pub type Result<T> = std::result::Result<T, TransportError>;
 /// every one came back permanent and its own judgment stayed in its text.
 #[must_use]
 pub fn classify(context: &str, error: &io::Error) -> TransportError {
+    crate::turned::reading();
     if let Some(judged) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<TransportError>())

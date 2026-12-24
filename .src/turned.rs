@@ -62,9 +62,105 @@ impl Turned {
     }
 }
 
+// One receive turn on the calling thread, like refusal::watched on send.
+// Mark input only after a successful read. Never turn a bind or I/O error
+// into a malformed packet, or let a previous turn mask a later failure.
+#[derive(Clone, Copy, Default)]
+enum Input {
+    #[default]
+    None,
+    Datagram(SocketAddr),
+    Frame,
+}
+
+thread_local! {
+    static INPUT: std::cell::Cell<Input> = const { std::cell::Cell::new(Input::None) };
+}
+
+pub(crate) fn reading() {
+    INPUT.set(Input::None);
+}
+
+pub(crate) fn datagram(peer: SocketAddr) {
+    INPUT.set(Input::Datagram(peer));
+}
+
+/// Mark a failed decode of a frame that has already left the device.
+///
+/// # Errors
+/// Returns the original decoder error unchanged.
+pub fn frame<T>(decoded: crate::error::Result<T>) -> crate::error::Result<T> {
+    if decoded.is_err() {
+        INPUT.set(Input::Frame);
+    }
+    decoded
+}
+
+/// Separate a consumed packet's rejection from the Location's own failures.
+/// Only the outer receive loop consumes this evidence. Direct protocol calls
+/// still return their original errors.
+///
+/// # Errors
+/// A receive failed before consuming input, or reported an I/O failure.
+pub fn receive<T>(
+    turn: impl FnOnce() -> crate::error::Result<Vec<T>>,
+    turned: &mut Turned,
+) -> crate::error::Result<Vec<T>> {
+    let before = INPUT.replace(Input::None);
+    let result = turn();
+    let input = INPUT.replace(before);
+    match result {
+        Err(why) if !why.retryable => {
+            match input {
+                Input::None => return Err(why),
+                Input::Datagram(peer) => turned.away(peer, why),
+                Input::Frame => turned.beyond = turned.beyond.saturating_add(1),
+            }
+            Ok(Vec::new())
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_malformed_datagram_does_not_stop_the_next_delivery() {
+        use crate::{error::protocol_error, socket};
+        let (listener, at) =
+            socket::bind_udp("127.0.0.1:0", Some(std::time::Duration::from_secs(2)))
+                .expect("listen");
+        let (sender, _) = socket::bind_udp("127.0.0.1:0", None).expect("send");
+        let mut turned = Turned::new();
+        let read = || {
+            let mut buffer = [0; 8];
+            let (bytes, _) = socket::receive_datagram(&listener, &mut buffer)?;
+            if bytes.len() < 2 {
+                return Err(protocol_error("short"));
+            }
+            Ok(bytes.to_vec())
+        };
+        sender.send_to(b"x", &at).expect("first");
+        assert_eq!(receive(read, &mut turned).expect("discard"), [] as [u8; 0]);
+        assert_eq!(turned.callers[0].peer, sender.local_addr().expect("peer"));
+        sender.send_to(b"ok", &at).expect("second");
+        assert_eq!(receive(read, &mut turned).expect("intact"), b"ok");
+        assert_eq!(
+            receive::<u8>(|| frame(Err(protocol_error("bad frame"))), &mut turned)
+                .expect("discard"),
+            [] as [u8; 0]
+        );
+        assert_eq!(turned.beyond, 1);
+        assert!(
+            receive::<u8>(
+                || Err(TransportError::permanent("bad settings")),
+                &mut turned
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn callers_past_the_most_held_are_counted_not_kept() {

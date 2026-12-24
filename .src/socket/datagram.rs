@@ -85,6 +85,7 @@ pub fn receive_datagram<'b>(
     socket: &UdpSocket,
     buffer: &'b mut [u8],
 ) -> Result<(&'b [u8], SocketAddr)> {
+    crate::turned::reading();
     let (read, peer) = socket
         .recv_from(buffer)
         .map_err(|e| classify("receiving a datagram", &e))?;
@@ -94,6 +95,7 @@ pub fn receive_datagram<'b>(
             "the operating system said it filled {read} bytes of a {room}-byte buffer"
         ))
     })?;
+    crate::turned::datagram(peer);
     Ok((taken, peer))
 }
 
