@@ -79,6 +79,20 @@ pub trait Transport {
     /// technology says, in its own words.
     fn arrivals(&self) -> Arrivals;
 
+    /// Stable broker coordinates for an ordered log, excluding credentials.
+    fn checkpoint_scope(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Restore the durable position before polling this Location.
+    /// # Errors
+    /// Invalid positions must never fall back to the configured start.
+    fn restore_position(&self, _position: &str) -> Result<()> {
+        Err(crate::TransportError::permanent(
+            "unsupported Receive position",
+        ))
+    }
+
     /// Whether this technology's receive waits for what arrives, or looks
     /// and returns at once — and why. No default: every technology says.
     /// After a polled receive that found nothing, the runtime waits its

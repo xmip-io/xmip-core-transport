@@ -102,12 +102,27 @@ where
     /// acknowledgement is handed back as it is: nothing lies anywhere.
     #[must_use]
     pub fn remembering(&self, name: K, stamp: S, told: Acknowledgement) -> Acknowledgement {
+        self.retained(name, stamp, told, false)
+    }
+
+    /// Remember a refusal and, when configured to leave accepted items at
+    /// the source, also their successful handoff. Failures stay eligible.
+    #[must_use]
+    pub fn retained(
+        &self,
+        name: K,
+        stamp: S,
+        told: Acknowledgement,
+        leave: bool,
+    ) -> Acknowledgement {
         if !told.defers() {
             return told;
         }
         let refused = self.clone();
         Acknowledgement::deferred(move |verdict| {
-            if matches!(verdict, Verdict::Refused(_)) {
+            if matches!(verdict, Verdict::Refused(_))
+                || (leave && matches!(verdict, Verdict::Accepted))
+            {
                 refused.remember(name, stamp);
             }
             told.acknowledge(verdict)
@@ -197,6 +212,19 @@ mod tests {
             "two.xml could not be stamped: changed"
         );
         assert_eq!(refused.len(), 1);
+    }
+
+    #[test]
+    fn a_retained_item_is_delivered_again_only_on_change_or_failure() {
+        let kept: Refused<String, u32> = Refused::default();
+        for (name, verdict) in [("a", Verdict::Accepted), ("b", Verdict::Failed)] {
+            let told = Acknowledgement::deferred(|_| Ok(()));
+            kept.retained(name.to_string(), 1, told, true)
+                .acknowledge(verdict)
+                .expect("told");
+        }
+        assert_eq!(sifted(&kept, &[("a", 1), ("b", 1)]), ["b"]);
+        assert_eq!(sifted(&kept, &[("a", 2)]), ["a"]);
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub struct Arrived {
     pub reserved_message: Option<xcore::MessageId>,
     // Supplied only by the receiving transport, never inferred from client headers.
     record: Option<[u8; 32]>,
+    position: Option<String>,
     pub origin_uri: String,
     body: Box<dyn Read + Send>,
     headers: Headers,
@@ -69,6 +70,7 @@ impl Arrived {
             observed: Vec::new(),
             reserved_message: None,
             record: None,
+            position: None,
             arriving: Arriving::Pushed,
             acknowledgement,
         }
@@ -88,6 +90,18 @@ impl Arrived {
             self.record = Some(digest.finish());
         }
         self
+    }
+
+    /// Resume after this record once its publication is durable.
+    #[must_use]
+    pub fn with_position(mut self, next: String) -> Self {
+        self.position = Some(next);
+        self
+    }
+
+    /// Take the broker cursor separately from the immutable record identity.
+    pub fn take_position(&mut self) -> Option<String> {
+        self.position.take()
     }
 
     /// The stable source record, independent of delivery attempt and acknowledgement.

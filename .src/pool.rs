@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use xcore::lock::Locked;
 
-use crate::error::{Result, protocol_error};
+use crate::error::{Result, TransportError};
 
 /// What a pool keeps: a session that can say whether it can carry another
 /// exchange.
@@ -174,7 +174,9 @@ impl<S: Pooled, K: Ord> Pool<S, K> {
         K: Borrow<Q>,
         Q: Ord + ToOwned<Owned = K> + ?Sized,
     {
-        let mut session = self.take(key).ok_or_else(|| protocol_error(gone))?;
+        let mut session = self
+            .take(key)
+            .ok_or_else(|| TransportError::retryable(gone))?;
         let done = act(&mut session)?;
         self.put_back(key, session);
         Ok(done)
@@ -431,7 +433,7 @@ mod tests {
         let pool: Pool<Consumer, u8> = Pool::new();
         let gone = "the consumer is closed; the broker delivers it again";
         let error = pool.kept(&1, gone, |_| Ok(())).expect_err("none kept");
-        assert_eq!((error.message.as_str(), error.retryable), (gone, false));
+        assert_eq!((error.message.as_str(), error.retryable), (gone, true));
         pool.exchange(&1, || Ok(Consumer(7)), |_| Ok(()))
             .expect("received");
         let acked = pool
