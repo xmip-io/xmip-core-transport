@@ -3,15 +3,9 @@
 //! bytes, a period doubled where one starts a line, ended by a line that is
 //! one period.
 //!
-//! Until 2026-09-10 both technologies cut the bytes into lines, wrote each
-//! with CRLF and joined them back with CRLF: a bare LF came back as CRLF and
-//! a trailing CRLF was lost, which the System Tests' edge payloads found. This
-//! writes the bytes as they are — a period doubled at the start and after
-//! every CRLF, the terminator after — and reads them back to the first
-//! `CRLF . CRLF`, so what was sent is what arrives. Text mail is on the wire
-//! exactly as before; only bytes that were never lines survive now too. A
-//! peer that reads by lines and canonicalises a bare LF is doing what the
-//! RFCs allow; between two Xmip ends nothing is canonicalised.
+//! Standard mail keeps the CRLF of the last data line. Only a negotiated
+//! Xmip octet block adds and removes a separate framing CRLF, preserving
+//! empty, unterminated and already terminated Streams without guessing.
 //!
 //! **Stuffed as it is written** ([`Stuffing`]): a block is stuffed a piece
 //! at a time as its body is read, a line that straddles two pieces — its
@@ -27,19 +21,51 @@ use std::io::{self, BufRead, Write};
 
 use crate::error::{Result, protocol_error};
 
-/// The sequence that ends a block: the writer's own CRLF, a period, CRLF.
-const TERMINATOR: &[u8] = b"\r\n.\r\n";
+/// A peer must advertise this capability and the client must select
+/// its dedicated command. Ordinary DATA and RETR always use mail lines.
+pub const OCTETS: &str = "X-XMIP-OCTETS";
+
+const DOT: &[u8] = b".\r\n";
+const WITH_BREAK: &[u8] = b"\r\n.\r\n";
+
+/// The meaning of the break before the final dot line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Framing {
+    /// Finish an incomplete last line. An empty block has no lines.
+    #[default]
+    Mail,
+    /// Both peers explicitly agreed to separate the bytes from the dot line.
+    Octets,
+}
+
+/// Size a standard mail client retrieves, before byte stuffing.
+#[must_use]
+pub fn mail_size(bytes: &[u8]) -> usize {
+    if bytes.is_empty() || bytes.ends_with(b"\r\n") {
+        bytes.len()
+    } else {
+        bytes.len().saturating_add(2)
+    }
+}
 
 /// `bytes` as the block goes on the wire: a period doubled at the start and
 /// after every CRLF, then the terminator.
 #[must_use]
 pub fn stuff(bytes: &[u8]) -> Vec<u8> {
-    let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len().saturating_add(8)));
-    // Bytes held in memory take every write: nothing here fails.
-    stuffing
-        .write_all(bytes)
-        .and_then(|()| stuffing.end())
-        .unwrap_or_default()
+    Framing::Mail.encode(bytes)
+}
+
+impl Framing {
+    /// Frame an in-memory block with the same writer used for streaming.
+    #[must_use]
+    pub fn encode(self, bytes: &[u8]) -> Vec<u8> {
+        let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len().saturating_add(8)));
+        // Bytes held in memory take every write: nothing here fails.
+        stuffing
+            .write_all(bytes)
+            .and_then(|()| stuffing.finish(self))
+            .unwrap_or_default()
+    }
 }
 
 /// A writer that dot-stuffs what is written through it into `W`, a piece
@@ -72,8 +98,21 @@ impl<W: Write> Stuffing<W> {
     ///
     /// # Errors
     /// Where `W` refused the terminator.
-    pub fn end(mut self) -> io::Result<W> {
-        self.inner.write_all(TERMINATOR)?;
+    pub fn end(self) -> io::Result<W> {
+        self.finish(Framing::Mail)
+    }
+
+    /// End the block using the framing agreed before the first byte.
+    ///
+    /// # Errors
+    /// Where the final line cannot be written.
+    pub fn finish(mut self, framing: Framing) -> io::Result<W> {
+        let marker = if self.at_line_start && framing == Framing::Mail {
+            DOT
+        } else {
+            WITH_BREAK
+        };
+        self.inner.write_all(marker)?;
         Ok(self.inner)
     }
 }
@@ -111,43 +150,48 @@ impl<W: Write> Write for Stuffing<W> {
 /// # Errors
 /// The connection closed before the terminator, or the block passed `max`.
 pub fn read_stuffed(reader: &mut impl BufRead, max: usize) -> Result<Vec<u8>> {
-    let mut wire = Vec::new();
-    loop {
-        let most = max.saturating_add(TERMINATOR.len());
-        if net::read::until(reader, b'\n', most, &mut wire)? == 0 {
-            return Err(protocol_error("a block that ended before its terminator"));
-        }
-        if wire == b".\r\n" {
-            return Ok(Vec::new());
-        }
-        if let Some(body) = wire.strip_suffix(TERMINATOR) {
-            return Ok(unstuff(body));
-        }
-    }
+    Framing::Mail.read(reader, max)
 }
 
-/// A doubled period at the start of a line back to one.
-fn unstuff(body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len());
-    let mut at_line_start = true;
-    let mut after_cr = false;
-    let mut skip = false;
-    for (index, &byte) in body.iter().enumerate() {
-        if skip {
-            skip = false;
-        } else if at_line_start
-            && byte == b'.'
-            // An index is below the slice's length, so the next never wraps.
-            && body.get(index.wrapping_add(1)) == Some(&b'.')
-        {
-            skip = true;
-            continue;
+impl Framing {
+    /// Read one block, charging the limit to decoded bytes. Remove a stuffed
+    /// period before reading another line so a dot-heavy block fits too.
+    ///
+    /// # Errors
+    /// An incomplete block, a read failure or more than `max` bytes.
+    pub fn read(self, reader: &mut impl BufRead, max: usize) -> Result<Vec<u8>> {
+        let mut body = Vec::new();
+        let limit = match self {
+            Self::Mail => max,
+            Self::Octets => max.saturating_add(2),
+        };
+        loop {
+            let start = body.len();
+            let line_start = body.is_empty() || body.ends_with(b"\r\n");
+            if net::read::until(reader, b'\n', limit.saturating_add(DOT.len()), &mut body)? == 0 {
+                return Err(protocol_error("a block that ended before its terminator"));
+            }
+            if line_start && let Some(line) = body.get_mut(start..) {
+                if line == DOT {
+                    body.truncate(start);
+                    if self == Self::Octets {
+                        if !body.ends_with(b"\r\n") {
+                            return Err(protocol_error("missing octet block separator"));
+                        }
+                        body.truncate(start.saturating_sub(2));
+                    }
+                    return Ok(body);
+                }
+                if line.starts_with(b"..") {
+                    line.rotate_left(1);
+                    body.truncate(body.len().saturating_sub(1));
+                }
+            }
+            if body.len() > limit {
+                return Err(protocol_error("mail block exceeds the body limit"));
+            }
         }
-        out.push(byte);
-        at_line_start = byte == b'\n' && after_cr;
-        after_cr = byte == b'\r';
     }
-    out
 }
 
 #[cfg(test)]
@@ -155,14 +199,16 @@ mod tests {
     use super::*;
 
     fn round(bytes: &[u8]) -> Vec<u8> {
-        read_stuffed(&mut stuff(bytes).as_slice(), 1 << 20).expect("read")
+        Framing::Octets
+            .read(&mut Framing::Octets.encode(bytes).as_slice(), 1 << 20)
+            .expect("read")
     }
 
     #[test]
     fn text_goes_on_the_wire_as_it_always_did() {
         assert_eq!(stuff(b"one\r\ntwo"), b"one\r\ntwo\r\n.\r\n");
         assert_eq!(stuff(b".hidden\r\n..x"), b"..hidden\r\n...x\r\n.\r\n");
-        assert_eq!(stuff(b""), b"\r\n.\r\n");
+        assert_eq!(stuff(b""), b".\r\n");
     }
 
     #[test]
@@ -225,10 +271,38 @@ mod tests {
     }
 
     #[test]
+    fn each_mode_ends_at_the_dot_line_even_with_single_byte_reads() {
+        for framing in [Framing::Mail, Framing::Octets] {
+            for body in [b"".as_slice(), b".\r\n.\r\n", b"a\r\n\r\n", b".one", b"x\r"] {
+                let mut wire = framing.encode(body);
+                wire.extend_from_slice(b"NEXT\r\n");
+                let mut expected = body.to_vec();
+                if framing == Framing::Mail && mail_size(body) > body.len() {
+                    expected.extend_from_slice(b"\r\n");
+                }
+                let mut reader = io::BufReader::with_capacity(1, wire.as_slice());
+                assert_eq!(
+                    framing.read(&mut reader, expected.len()).expect("read"),
+                    expected
+                );
+                assert_eq!(reader.into_inner(), b"NEXT\r\n");
+                if !expected.is_empty() {
+                    assert!(
+                        framing
+                            .read(&mut wire.as_slice(), expected.len() - 1)
+                            .is_err()
+                    );
+                }
+            }
+        }
+        assert!(Framing::Octets.read(&mut &b".\r\n"[..], 0).is_err());
+    }
+
+    #[test]
     fn a_standard_sender_reads_and_a_cut_block_refuses() {
         assert_eq!(
             read_stuffed(&mut &b"one\r\ntwo\r\n.\r\n"[..], 1 << 20).expect("read"),
-            b"one\r\ntwo"
+            b"one\r\ntwo\r\n"
         );
         assert_eq!(
             read_stuffed(&mut &b".\r\n"[..], 1 << 20).expect("read"),
