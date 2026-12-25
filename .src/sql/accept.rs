@@ -96,31 +96,43 @@ pub fn arrivals<V>(
     origin: impl Fn(&str) -> String,
     name: impl Fn(&V) -> String,
     bytes: impl Fn(V) -> Result<Vec<u8>>,
-    acknowledgement: impl Fn(Option<&str>) -> Acknowledgement,
+    acknowledgement: impl Fn(Option<&str>) -> Option<Acknowledgement>,
 ) -> Result<Vec<Arrived>> {
     let mut read = Vec::with_capacity(rows.len());
     for (index, mut row) in rows.into_iter().enumerate() {
         let named = row.first().and_then(Option::as_ref).map(&name);
+        let has_key_column = row.len() > 1;
         let body = match row.pop().flatten() {
             Some(value) => bytes(value)?,
             None => Vec::new(),
         };
-        read.push((index, named, stamp(&body), body));
+        read.push((index, named, stamp(&body), body, has_key_column));
     }
     let read = refused.sift(
         read,
         |(_, named, ..)| named,
-        |(_, _, stamp, _)| Some(*stamp),
+        |(_, _, stamp, ..)| Some(*stamp),
     );
     let mut arrived = Vec::with_capacity(read.len());
-    for (index, named, stamp, body) in read.into_iter().take(most) {
-        let told = acknowledgement(named.as_deref());
+    for (index, named, stamp, body, has_key_column) in read.into_iter().take(most) {
+        let answer = acknowledgement(named.as_deref());
+        let keyed =
+            has_key_column && named.as_ref().is_some_and(|s| !s.is_empty()) && answer.is_some();
+        let told = answer.unwrap_or_else(Acknowledgement::unconsumed);
         let told = match &named {
             Some(_) => refused.remembering(named.clone(), stamp, told),
             None => told,
         };
+        // An accept statement addresses one stable row. Never use a query
+        // position or a single payload column as a durable identity.
         let name = named.unwrap_or_else(|| index.to_string());
-        arrived.push(Arrived::whole(origin(&name), body, told).detected());
+        let uri = origin(&name);
+        let mut arrival = Arrived::whole(uri, body, told).detected();
+        if keyed {
+            let key = arrival.origin_uri.clone();
+            arrival = arrival.with_record(&["sql", &key]);
+        }
+        arrived.push(arrival);
     }
     Ok(arrived)
 }
@@ -179,7 +191,7 @@ mod tests {
                 |name| format!("example://db?row={name}"),
                 Clone::clone,
                 |value| Ok(value.into_bytes()),
-                |_| Acknowledgement::unconsumed(),
+                |_| None,
             )
             .expect("rows")
         };
@@ -219,10 +231,11 @@ mod tests {
             str::to_string,
             Clone::clone,
             |value| Ok(value.into_bytes()),
-            |_| Acknowledgement::unconsumed(),
+            |_| None,
         )
         .expect("rows");
         assert_eq!(two.len(), 2, "no more than asked");
+        assert!(two.iter().all(|row| row.source_record().is_none()));
         let arrived = arrivals(
             rows,
             usize::MAX,
@@ -232,10 +245,13 @@ mod tests {
             |value| Ok(value.into_bytes()),
             move |name| {
                 seen.lock().expect("lock").push(name.map(str::to_string));
-                Acknowledgement::unconsumed()
+                Some(Acknowledgement::deferred(|_| Ok(())))
             },
         )
         .expect("rows");
+        assert!(arrived[0].source_record().is_some());
+        assert_ne!(arrived[0].source_record(), arrived[1].source_record());
+        assert_eq!(arrived[2].source_record(), None);
         let taken: Vec<_> = arrived
             .into_iter()
             .map(|one| one.taken().expect("taken"))
@@ -256,7 +272,7 @@ mod tests {
                 str::to_string,
                 ToString::to_string,
                 |_| Err(crate::error::TransportError::permanent("refused")),
-                |_| Acknowledgement::unconsumed(),
+                |_| None,
             )
             .is_err()
         );

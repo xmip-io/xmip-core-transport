@@ -135,6 +135,11 @@ pub trait Store: Send + Sync {
 
     /// The object `name` as an origin says it: `aws-s3://bucket/in/a.edi`.
     fn origin(&self, name: &str) -> String;
+
+    /// Whether a stamp identifies a distinct creation, even for equal bytes.
+    fn unique_generation(&self) -> bool {
+        false
+    }
 }
 
 /// Where an XML listing names its objects: the element each object is, and

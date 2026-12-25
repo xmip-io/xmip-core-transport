@@ -167,12 +167,18 @@ impl Claims {
         });
         let (name, stamp) = object.clone();
         let told = Hold::acknowledgement(self.clone(), Arc::clone(store), object, claim);
-        Arrived::new(
-            origin,
+        let generation = store.unique_generation().then(|| stamp.clone());
+        let arrival = Arrived::new(
+            origin.clone(),
             body,
             self.inner.refused.remembering(name, stamp, told),
         )
-        .detected()
+        .detected();
+        if let Some(version) = generation {
+            arrival.with_record(&["object", &origin, &version])
+        } else {
+            arrival
+        }
     }
 
     /// The claim `claim`, written with `stamp`, deleted as it was written;

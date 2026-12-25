@@ -337,7 +337,12 @@ impl<W: Wire> Transport for SqlTransport<W> {
             |name| format!("{}://{}/{}?row={name}", W::NAME, self.server, self.database),
             Clone::clone,
             |value| self.column.bytes(&value, dialect),
-            |name| Self::acknowledgement(&shared, dialect, name),
+            |name| {
+                shared
+                    .accept
+                    .as_ref()
+                    .map(|_| Self::acknowledgement(&shared, dialect, name))
+            },
         )
     }
 

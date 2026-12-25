@@ -44,6 +44,11 @@ pub trait Buckets: Send + Sync {
     /// The object `name` in `bucket` as an origin says it, as
     /// [`Store::origin`].
     fn origin(&self, bucket: &str, name: &str) -> String;
+
+    /// Whether a stamp identifies a distinct creation, even for equal bytes.
+    fn unique_generation(&self) -> bool {
+        false
+    }
 }
 
 /// One bucket under one prefix, spoken to through one client: the store a
@@ -89,6 +94,10 @@ impl<C: Buckets> Store for Bucket<C> {
 
     fn origin(&self, name: &str) -> String {
         self.client.origin(&self.named, name)
+    }
+
+    fn unique_generation(&self) -> bool {
+        self.client.unique_generation()
     }
 }
 

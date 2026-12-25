@@ -43,6 +43,8 @@ use crate::taken::Taken;
 pub struct Arrived {
     /// Reserved locally during the atomic claim, never read from a Stream header.
     pub reserved_message: Option<xcore::MessageId>,
+    // Supplied only by the receiving transport, never inferred from client headers.
+    record: Option<[u8; 32]>,
     pub origin_uri: String,
     body: Box<dyn Read + Send>,
     headers: Headers,
@@ -66,9 +68,32 @@ impl Arrived {
             headers: Headers::default(),
             observed: Vec::new(),
             reserved_message: None,
+            record: None,
             arriving: Arriving::Pushed,
             acknowledgement,
         }
+    }
+
+    /// Identify an immutable broker record by its authority, scope and record ID.
+    /// Missing fields must never create a shared key for anonymous Streams.
+    #[must_use]
+    pub fn with_record(mut self, fields: &[&str]) -> Self {
+        self.record = None;
+        if fields.len() >= 2 && fields.iter().all(|field| !field.is_empty()) {
+            let mut digest = codec::digest::Sha256::default();
+            for field in fields {
+                digest.update(&(field.len() as u64).to_be_bytes());
+                digest.update(field.as_bytes());
+            }
+            self.record = Some(digest.finish());
+        }
+        self
+    }
+
+    /// The stable source record, independent of delivery attempt and acknowledgement.
+    #[must_use]
+    pub const fn source_record(&self) -> Option<[u8; 32]> {
+        self.record
     }
 
     /// The same arrival, carrying the `headers` its protocol delivered.
@@ -435,6 +460,18 @@ mod tests {
              arriving: Pushed, acknowledgement: \
              Acknowledgement::AtMostOnce(\"a datagram has nobody to answer\"), .. }"
         );
+    }
+
+    #[test]
+    fn only_a_complete_source_record_identifies_a_redelivery() {
+        let record = |fields: &[&str]| {
+            Arrived::whole("queue", vec![], told().1)
+                .with_record(fields)
+                .source_record()
+        };
+        assert_eq!(record(&["queue", ""]), None);
+        assert_ne!(record(&["ab", "c"]), record(&["a", "bc"]));
+        assert_eq!(record(&["queue", "42"]), record(&["queue", "42"]));
     }
 
     #[test]
