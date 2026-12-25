@@ -14,6 +14,10 @@
 
 use xcore::ScalarValue;
 
+/// The type of the extracted payload when the wire headers describe an
+/// envelope. Only the transport sets this observation.
+pub const PAYLOAD_TYPE: &str = "xmip.payload.content-type";
+
 /// One protocol's headers on one arrival, in the order they came.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Headers {
