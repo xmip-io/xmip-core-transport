@@ -114,8 +114,9 @@ impl Naming {
 /// # Errors
 ///
 /// A Message carrying neither a file name nor an identifier, or a name
-/// that is not one file's — empty, a path, `.` or `..` — permanently:
-/// asking again names it no differently.
+/// that is not one file's — empty, a path, `.` or `..`, or one Windows
+/// writes elsewhere ([`elsewhere_on_windows`]) — permanently: asking again
+/// names it no differently.
 pub fn file_name(
     outgoing: &Outgoing<'_>,
     pattern: Option<&str>,
@@ -152,7 +153,33 @@ pub fn file_name(
             "'{name}' names no file of its own in '{place}'"
         )));
     }
+    if elsewhere_on_windows(&name) {
+        return Err(TransportError::permanent(format!(
+            "'{name}' names no file of its own in '{place}' where Windows writes it: a \
+             device's name, or one ending in a dot or a space"
+        )));
+    }
     Ok(name)
+}
+
+/// Whether Windows writes `name` anywhere but in a file of that name: to a
+/// device, whatever the case and the extension, or under the name less the
+/// dots and spaces it ends in. Asked on every platform, for a name written
+/// from Linux to a share or a server may be written by Windows there.
+fn elsewhere_on_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device));
+    // A port is numbered by one digit, a superscript one among them.
+    let port = stem.split_at_checked(3).is_some_and(|(port, number)| {
+        (port.eq_ignore_ascii_case("COM") || port.eq_ignore_ascii_case("LPT"))
+            && matches!(
+                number,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+    });
+    device || port || name.ends_with(['.', ' '])
 }
 
 /// The name `pattern` gives the Message `message`, or the identifier itself
@@ -224,6 +251,48 @@ mod tests {
                 "{}",
                 refused.message
             );
+        }
+    }
+
+    #[test]
+    fn a_name_windows_writes_elsewhere_is_refused_on_every_platform() {
+        for name in [
+            "CON",
+            "con.xml",
+            "Nul.tar.gz",
+            "aux .txt",
+            "PRN",
+            "COM1",
+            "lpt9.edi",
+            "COM¹",
+            "CONIN$",
+            "order.",
+            "order.xml ",
+            "...",
+        ] {
+            let named = received_as(Some(name));
+            let refused =
+                file_name(&Outgoing::held(b"x").carrying(&named), None, "", "out").expect_err(name);
+            assert!(refused.message.contains("Windows"), "{refused}");
+            assert!(!refused.retryable);
+        }
+        for name in [
+            "CONTRACT.xml",
+            "console",
+            "COM",
+            "COM0",
+            "COM10.edi",
+            "LPT",
+            "null",
+            "order.con",
+            ".profile",
+            "a b.xml",
+            "économie.xml",
+            "été",
+        ] {
+            let named = received_as(Some(name));
+            let taken = file_name(&Outgoing::held(b"x").carrying(&named), None, "", "out");
+            assert_eq!(taken.expect(name), name);
         }
     }
 
