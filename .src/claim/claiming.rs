@@ -40,7 +40,9 @@
 //! `Accepted` deletes the claimed artifact; `Refused` returns it under its
 //! dropped name and remembers it as refused (`transport::Refused`), so it is
 //! not received again while it lies so; `Failed`, or no verdict at all,
-//! returns it, and a later listing finds it again.
+//! returns it, and a later listing finds it again — unless the Ledger
+//! published it and only its reply was lost, which deletes it. While the
+//! Ledger does not say, it stays claimed.
 //!
 //! **A return never waits for a restart, and never replaces.** An artifact
 //! is never returned over one dropped under its name since; it is then
@@ -53,14 +55,16 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
-use crate::error::Result;
+use crate::error::{Result, TransportError};
 use crate::refused::Refused;
-use crate::waiting::Heard;
+use crate::turned::Turned;
 
 use super::claimant::{Claimant, Recovering, may_arrive};
 use super::site::ClaimSite;
+use heard::Finished;
 use undecided::{Listing, Taking, Undecided};
 
+mod heard;
 mod returned;
 mod undecided;
 
@@ -104,18 +108,10 @@ struct Inner<S> {
     /// What the far end's notification heard finished ([`Claiming::heard`]).
     heard: Mutex<Finished>,
     refused: Refused<String, S>,
+    /// What cannot be claimed under any name the far end holds, until the
+    /// runtime asks ([`Claiming::turned_away`]).
+    turned: Mutex<Turned>,
     held: Mutex<BTreeMap<String, Held>>,
-}
-
-/// The names the far end's notification heard finished and nothing heard
-/// begun since: taken as the far end's word that no writer holds them,
-/// kept no longer than they are listed. Each is kept with the word that
-/// said so, the words counted as they are heard, so a take tells what it
-/// heard before it began from what was heard while it asked the far end.
-#[derive(Debug, Default)]
-struct Finished {
-    names: HashMap<String, u64>,
-    words: u64,
 }
 
 impl<S> Clone for Claiming<S> {
@@ -150,6 +146,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 listed: Mutex::default(),
                 heard: Mutex::default(),
                 refused: Refused::default(),
+                turned: Mutex::default(),
                 held: Mutex::default(),
             }),
         }
@@ -167,51 +164,34 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         &self.inner.refused
     }
 
-    /// What the far end's change notification said by name, in the order
-    /// it said it: an artifact heard finished — closed by its writer, or
-    /// renamed in whole — is taken by the next listing as one the far end
-    /// says no writer holds ([`ClaimSite::finished`]), until anything is
-    /// heard begun of it, and its stamp still has to hold once its turn is
-    /// held; where changes went unheard, nothing heard before is. It never
-    /// waits for a take: no take holds the memory while it asks the far end.
-    pub fn heard(&self, heard: &[Heard]) {
-        let mut finished = self.inner.heard.locked();
-        for each in heard {
-            match each {
-                Heard::Finished(name) => match finished.words.checked_add(1) {
-                    Some(word) => {
-                        finished.words = word;
-                        finished.names.insert(name.clone(), word);
-                    }
-                    // Never: a word a nanosecond spends the count in 584
-                    // years. Spent, nothing heard holds, as where changes
-                    // went unheard, and the count starts again.
-                    None => *finished = Finished::default(),
-                },
-                Heard::Begun(name) => {
-                    finished.names.remove(name);
-                }
-                Heard::Missed => finished.names.clear(),
-            }
-        }
+    /// The artifacts left where they lie, unclaimed, because the far end can
+    /// hold none of their claimed names, since this was last asked: each once
+    /// while it lies unchanged.
+    #[must_use]
+    pub fn turned_away(&self) -> Turned {
+        std::mem::take(&mut *self.inner.turned.locked())
     }
 
-    /// The word that heard `name` finished, where one did and nothing was
-    /// heard begun of it since.
-    fn heard_of(&self, name: &str) -> Option<u64> {
-        self.inner.heard.locked().names.get(name).copied()
-    }
-
-    /// `name` no longer heard finished, where `word` — what a take decided
-    /// by — is still the last word of it: one heard anew since is kept.
-    fn unheard(&self, name: &str, word: Option<u64>) {
-        let Some(word) = word else {
-            return;
+    /// Whether `name`, not claimed now, never can be: then refused as it lies,
+    /// `stamp` its stamp, and told of ([`Claiming::turned_away`]), and the
+    /// take goes on with the rest. Until 2026-12-25 one such file stopped its
+    /// whole Location.
+    fn unclaimable<P: ClaimSite<Stamp = S> + ?Sized>(
+        &self,
+        site: &P,
+        name: &str,
+        stamp: Option<&S>,
+    ) -> bool {
+        let claimed = self.inner.claimant.reserving(site, name);
+        let Some(why) = site.unnameable(&claimed) else {
+            return false;
         };
-        let mut finished = self.inner.heard.locked();
-        if finished.names.get(name) == Some(&word) {
-            finished.names.remove(name);
+        if let Some(stamp) = stamp {
+            self.inner.refused.remember(name.to_owned(), stamp.clone());
         }
+        let why = TransportError::permanent(why);
+        self.inner.turned.locked().unclaimed(name.to_owned(), why);
+        true
     }
 
     /// At most `most` of the artifacts at `site` that are finished, not
@@ -365,7 +345,9 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                     });
                 }
                 Ok(None) => {
-                    seen.insert(name, stamp);
+                    if !self.unclaimable(site, &name, stamp.as_ref()) {
+                        seen.insert(name, stamp);
+                    }
                 }
                 Err(failed) => {
                     seen.insert(name, stamp);

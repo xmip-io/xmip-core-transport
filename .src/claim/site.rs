@@ -126,6 +126,15 @@ pub trait ClaimSite {
     /// Where the far end could not be asked.
     fn rename(&self, from: &str, to: &str) -> Result<bool>;
 
+    /// Why the far end can hold no file called `name`, where it says so: a
+    /// name past what it takes. Asked only of a claimed name whose claim was
+    /// not had, so a claim that is had costs no question more. Nothing says so,
+    /// unless a technology does.
+    fn unnameable(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
     /// `claimed` back under `dropped`, never over an artifact dropped there
     /// since.
     ///

@@ -1,7 +1,8 @@
-//! The callers a Receive Location turned away at their own connection,
+//! The callers a Receive Location turned away at their own connection, and
+//! the artifacts it left where they lie because nothing can claim them there,
 //! kept until the runtime asks ([`crate::Transport::turned_away`]), which
-//! audits each as a refusal of that caller (ADR-0013 clause 1) while the
-//! Location goes on serving the others.
+//! audits each as a refusal of that caller or that artifact (ADR-0013
+//! clause 1) while the Location goes on serving the others.
 //!
 //! A failure that belongs to one connection — its own I/O, a head or frame
 //! past its bound, bytes that are not the protocol, a read past the
@@ -27,11 +28,21 @@ pub struct TurnedAway {
     pub why: TransportError,
 }
 
-/// The callers turned away since the runtime last asked: the first
-/// [`MOST_HELD`] of them, and how many came beyond those.
+/// One artifact left where it lies because nothing can claim it there, and
+/// why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unclaimed {
+    pub name: String,
+    pub why: TransportError,
+}
+
+/// The callers turned away and the artifacts left unclaimed since the
+/// runtime last asked: the first [`MOST_HELD`] of each, and how many came
+/// beyond those.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turned {
     pub callers: Vec<TurnedAway>,
+    pub artifacts: Vec<Unclaimed>,
     pub beyond: usize,
 }
 
@@ -41,6 +52,7 @@ impl Turned {
     pub const fn new() -> Self {
         Self {
             callers: Vec::new(),
+            artifacts: Vec::new(),
             beyond: 0,
         }
     }
@@ -55,10 +67,21 @@ impl Turned {
         }
     }
 
-    /// Whether nobody was turned away.
+    /// The artifact `name` left unclaimed, for `why`: kept, or counted past
+    /// [`MOST_HELD`].
+    pub fn unclaimed(&mut self, name: String, why: TransportError) {
+        if self.artifacts.len() < MOST_HELD {
+            self.artifacts.push(Unclaimed { name, why });
+        } else {
+            self.beyond = self.beyond.saturating_add(1);
+        }
+    }
+
+    /// Whether nobody was turned away and nothing left unclaimed, those only
+    /// counted among them: a device's malformed frame has no peer to keep.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.callers.is_empty()
+        self.callers.is_empty() && self.artifacts.is_empty() && self.beyond == 0
     }
 }
 
@@ -160,6 +183,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_malformed_frame_alone_is_something_turned_away() {
+        let mut turned = Turned::new();
+        let bad = || frame(Err(crate::error::protocol_error("bad frame")));
+        let received = receive::<u8>(bad, &mut turned).expect("the Location goes on");
+        assert_eq!(received, [] as [u8; 0]);
+        assert!(turned.callers.is_empty() && turned.artifacts.is_empty());
+        assert!(!turned.is_empty(), "counted, so the runtime audits it");
     }
 
     #[test]

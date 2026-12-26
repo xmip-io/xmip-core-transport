@@ -1,15 +1,16 @@
 //! What a Location's claims give back (`super`, *A file is consumed only on
 //! its verdict* and *A return never waits for a restart, and never
 //! replaces*): a claimed artifact told its verdict, deleted or returned
-//! under its dropped name, held with why where that name is not free, and
-//! what an earlier start of its node held recovered.
+//! under its dropped name, held with why where that name is not free or the
+//! Ledger has not said whether it was published, and what an earlier start of
+//! its node held recovered.
 
 use xcore::lock::Locked;
 
 use crate::acknowledgement::Verdict;
 use crate::error::{Result, TransportError};
 
-use super::super::claimant::claim_of;
+use super::super::claimant::{claim_message, claim_of};
 use super::super::site::{ClaimSite, Restore};
 use super::{Claiming, Held};
 
@@ -19,10 +20,16 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     /// remembered as refused on `Refused`. The verdict decides, never a
     /// Location's setting (ADR-0024, amendment 2026-10-28).
     ///
+    /// A cycle that failed, or ended without a verdict, may have lost only the
+    /// Ledger's reply: the Ledger is asked before the artifact goes back, one
+    /// it published is deleted, and one it cannot answer for stays claimed
+    /// until it can ([`Claiming::settle`]). Until 2026-12-25 such an artifact
+    /// went back at once and was published again.
+    ///
     /// # Errors
     /// Where the far end refused the delete, or the artifact could not go
-    /// back now: why, and that it is held. Retryable then, since it goes
-    /// back without anyone asking again.
+    /// back now, or its publication is unknown: why, and that it is held.
+    /// Retryable then, since it is settled without anyone asking again.
     pub fn told<P: ClaimSite<Stamp = S> + ?Sized>(
         &self,
         site: &P,
@@ -37,8 +44,24 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 Ok(())
             }
             Some(Verdict::Refused(_)) => self.give_back(site, claimed, true),
-            _ => self.give_back(site, claimed, false),
+            Some(Verdict::Failed) | None => match published(site, claimed) {
+                Ok(true) => self.told(site, claimed, Some(Verdict::Accepted)),
+                Ok(false) => self.give_back(site, claimed, false),
+                Err(unknown) => Err(self.hold(claimed, unasked(&unknown, claimed), false)),
+            },
         }
+    }
+
+    /// `claimed` held with `why`, to be settled by a later listing, and the
+    /// failure that says so.
+    fn hold(&self, claimed: &str, why: String, refused: bool) -> TransportError {
+        let held = Held {
+            claimed: claimed.to_string(),
+            why: why.clone(),
+            refused,
+        };
+        self.inner.held.locked().insert(claimed.to_string(), held);
+        TransportError::retryable(why)
     }
 
     /// The artifact claimed as `claimed` back under its dropped name,
@@ -54,35 +77,21 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         claimed: &str,
         refused: bool,
     ) -> Result<()> {
-        let dropped = claim_of(claimed)
-            .map(|claim| claim.dropped)
-            .ok_or_else(|| TransportError::permanent(format!("{claimed} is not a claimed name")))?;
-        let why = match site.restore(claimed, dropped) {
-            Ok(Restore::Back) => {
-                if refused {
-                    self.remember(site, dropped);
-                }
-                return Ok(());
-            }
-            Ok(Restore::Gone) => return Ok(()),
-            Ok(Restore::Kept(why)) => why,
-            Err(failed) => failed.message,
-        };
-        let why = held_because(&why, claimed);
-        self.inner.held.locked().insert(
-            claimed.to_string(),
-            Held {
-                claimed: claimed.to_string(),
-                why: why.clone(),
-                refused,
-            },
-        );
-        Err(TransportError::retryable(why))
+        if claim_of(claimed).is_none() {
+            let why = format!("{claimed} is not a claimed name");
+            return Err(TransportError::permanent(why));
+        }
+        match self.back(site, claimed, refused) {
+            None => Ok(()),
+            Some(why) => Err(self.hold(claimed, why, refused)),
+        }
     }
 
     /// Every held artifact whose dropped name is free returned under it,
-    /// each refused one remembered; every one gone from under its claimed
-    /// name forgotten. Nothing held costs one lock. The far end is asked
+    /// each refused one remembered; every one the Ledger published deleted;
+    /// every one gone from under its claimed name forgotten. Nothing held
+    /// costs one lock, and a Ledger that does not answer is asked once: the
+    /// rest it must answer for wait for the next listing. The far end is asked
     /// with the lock let go, so nothing waits on it under the lock; one held
     /// is shown held until it is back.
     pub fn settle<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) {
@@ -93,19 +102,23 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
             .iter()
             .map(|(claimed, file)| (claimed.clone(), file.refused))
             .collect();
+        let mut answers = true;
         for (claimed, refused) in held {
-            let kept =
-                claim_of(&claimed).and_then(|claim| match site.restore(&claimed, claim.dropped) {
-                    Ok(Restore::Back) => {
-                        if refused {
-                            self.remember(site, claim.dropped);
-                        }
-                        None
-                    }
-                    Ok(Restore::Gone) => None,
-                    Ok(Restore::Kept(why)) => Some(held_because(&why, &claimed)),
-                    Err(failed) => Some(held_because(&failed.message, &claimed)),
-                });
+            // A refusal published nothing.
+            let decided = match (refused, answers) {
+                (true, _) => Ok(false),
+                (false, true) => published(site, &claimed),
+                (false, false) => continue,
+            };
+            let kept = match decided {
+                Ok(true) => (site.delete(&claimed).err())
+                    .map(|failed| held_because(&failed.message, &claimed)),
+                Ok(false) => self.back(site, &claimed, refused),
+                Err(unknown) => {
+                    answers = false;
+                    Some(unasked(&unknown, &claimed))
+                }
+            };
             let mut now = self.inner.held.locked();
             match kept {
                 // Back, gone, or never a claimed name: no longer held.
@@ -118,6 +131,27 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                     }
                 }
             }
+        }
+    }
+
+    /// `claimed` back under its dropped name, or why it stays.
+    fn back<P: ClaimSite<Stamp = S> + ?Sized>(
+        &self,
+        site: &P,
+        claimed: &str,
+        refused: bool,
+    ) -> Option<String> {
+        let dropped = claim_of(claimed)?.dropped;
+        match site.restore(claimed, dropped) {
+            Ok(Restore::Back) => {
+                if refused {
+                    self.remember(site, dropped);
+                }
+                None
+            }
+            Ok(Restore::Gone) => None,
+            Ok(Restore::Kept(why)) => Some(held_because(&why, claimed)),
+            Err(failed) => Some(held_because(&failed.message, claimed)),
         }
     }
 
@@ -134,10 +168,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     /// The site, reserved ID or publication decision could not be read,
     /// or the site could not remove a committed claim.
     pub fn recover<P: ClaimSite<Stamp = S> + ?Sized>(&self, site: &P) -> Result<()> {
-        self.recover_with(site, |name| match crate::claim::claim_message(name)? {
-            Some(id) => site.publications().committed(id),
-            None => Ok(false),
-        })
+        self.recover_with(site, |claimed| published(site, claimed))
     }
 
     /// Finish an earlier start's acknowledgement only if the caller confirms
@@ -172,6 +203,25 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
             self.inner.refused.remember(dropped.to_owned(), stamp);
         }
     }
+}
+
+/// Whether the Ledger published the input claimed as `claimed`; one claimed
+/// without a reserved Message ID was never the Ledger's to answer for.
+///
+/// # Errors
+/// The reserved ID or the Ledger's decision could not be read.
+fn published<P: ClaimSite + ?Sized>(site: &P, claimed: &str) -> Result<bool> {
+    match claim_message(claimed)? {
+        Some(id) => site.publications().committed(id),
+        None => Ok(false),
+    }
+}
+
+/// Why the claimed artifact `claimed` is held where the Ledger could not say
+/// whether it published it.
+fn unasked(unknown: &TransportError, claimed: &str) -> String {
+    let why = &unknown.message;
+    format!("{why}; held as {claimed} until the Ledger says whether it was published")
 }
 
 /// Why the claimed artifact `claimed` is held: `why`, and what becomes of

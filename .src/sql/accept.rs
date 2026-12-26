@@ -17,6 +17,13 @@
 //! and no receive hands it on again while the query reads it so; a row
 //! whose body changed is a new arrival. `Failed` leaves the row for the
 //! next receive.
+//!
+//! No row is a durable record to Receive ([`Arrived::with_record`]). Its name
+//! is the table's, which may use it again: a row set back to its first status
+//! is a new arrival. Until 2026-12-25 the name was the record, so such a row
+//! was accepted and dropped, or failed for good where its body had changed. A
+//! row whose Publication outlived its `accept` statement is therefore received
+//! again: delivery is at least once.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -101,12 +108,11 @@ pub fn arrivals<V>(
     let mut read = Vec::with_capacity(rows.len());
     for (index, mut row) in rows.into_iter().enumerate() {
         let named = row.first().and_then(Option::as_ref).map(&name);
-        let has_key_column = row.len() > 1;
         let body = match row.pop().flatten() {
             Some(value) => bytes(value)?,
             None => Vec::new(),
         };
-        read.push((index, named, stamp(&body), body, has_key_column));
+        read.push((index, named, stamp(&body), body));
     }
     let read = refused.sift(
         read,
@@ -114,25 +120,14 @@ pub fn arrivals<V>(
         |(_, _, stamp, ..)| Some(*stamp),
     );
     let mut arrived = Vec::with_capacity(read.len());
-    for (index, named, stamp, body, has_key_column) in read.into_iter().take(most) {
-        let answer = acknowledgement(named.as_deref());
-        let keyed =
-            has_key_column && named.as_ref().is_some_and(|s| !s.is_empty()) && answer.is_some();
-        let told = answer.unwrap_or_else(Acknowledgement::unconsumed);
+    for (index, named, stamp, body) in read.into_iter().take(most) {
+        let told = acknowledgement(named.as_deref()).unwrap_or_else(Acknowledgement::unconsumed);
         let told = match &named {
             Some(_) => refused.remembering(named.clone(), stamp, told),
             None => told,
         };
-        // An accept statement addresses one stable row. Never use a query
-        // position or a single payload column as a durable identity.
         let name = named.unwrap_or_else(|| index.to_string());
-        let uri = origin(&name);
-        let mut arrival = Arrived::whole(uri, body, told).detected();
-        if keyed {
-            let key = arrival.origin_uri.clone();
-            arrival = arrival.with_record(&["sql", &key]);
-        }
-        arrived.push(arrival);
+        arrived.push(Arrived::whole(origin(&name), body, told).detected());
     }
     Ok(arrived)
 }
@@ -235,7 +230,6 @@ mod tests {
         )
         .expect("rows");
         assert_eq!(two.len(), 2, "no more than asked");
-        assert!(two.iter().all(|row| row.source_record().is_none()));
         let arrived = arrivals(
             rows,
             usize::MAX,
@@ -249,9 +243,9 @@ mod tests {
             },
         )
         .expect("rows");
-        assert!(arrived[0].source_record().is_some());
-        assert_ne!(arrived[0].source_record(), arrived[1].source_record());
-        assert_eq!(arrived[2].source_record(), None);
+        // A row set back to its first status is a new arrival, so no name a
+        // table may use again is a durable record.
+        assert!(arrived.iter().all(|row| row.source_record().is_none()));
         let taken: Vec<_> = arrived
             .into_iter()
             .map(|one| one.taken().expect("taken"))

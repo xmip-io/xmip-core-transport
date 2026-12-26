@@ -110,7 +110,11 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                         claimed,
                     });
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    if self.unclaimable(site, &name, stamp) {
+                        listing.found.remove(&name);
+                    }
+                }
                 Err(failed) => taking.broken = Some(failed),
             }
         }
