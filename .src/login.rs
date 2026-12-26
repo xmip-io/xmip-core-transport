@@ -6,13 +6,16 @@
 
 use std::fmt;
 
+use authenticate::zeroed::Zeroizing;
+
 /// A user and the password it logs in with. The password is never
-/// printed: `{:?}` shows the user alone.
+/// printed, `{:?}` showing the user alone, and is wiped from memory as the
+/// login is dropped.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Login {
     pub user: String,
     /// Empty where the account has none.
-    pub password: String,
+    pub password: Zeroizing<String>,
 }
 
 impl Login {
@@ -21,9 +24,21 @@ impl Login {
     pub fn new(user: impl Into<String>, password: impl Into<String>) -> Self {
         Self {
             user: user.into(),
-            password: password.into(),
+            password: Zeroizing::new(password.into()),
         }
     }
+}
+
+/// The room [`login_line`] has: a line that outgrew its buffer would leave the
+/// smaller one behind as it stood.
+const LINE: usize = 1024;
+
+/// What a line that logs in is written in: room for it from the start, and
+/// wiped as it is dropped. A client that keeps its buffer between lines takes
+/// a new one once the login has gone out, for `clear` leaves the bytes.
+#[must_use]
+pub fn login_line() -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(Vec::with_capacity(LINE))
 }
 
 impl fmt::Debug for Login {

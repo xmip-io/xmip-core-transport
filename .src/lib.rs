@@ -254,6 +254,9 @@ pub use authenticate::admit;
 /// said on — the trait is the authenticate capability's, each
 /// implementation its mechanism's module's (ADR-0068, amendment 2026-12-04).
 pub use authenticate::present::{Channel, Exchange, Form, Frame, Said, Step};
+/// What a password, and each copy a technology makes of one, is held in:
+/// wiped as it is dropped.
+pub use authenticate::zeroed::Zeroizing;
 pub use carrier::Carrier;
 pub use claim::{Artifact, Claimed, NoNativeClaim, ResourceClaim};
 pub use configured::{Configured, TLS_NAME};
@@ -263,7 +266,7 @@ pub use error::{Result, TransportError};
 pub use guard::Guard;
 pub use headers::Headers;
 pub use listening::{Accepting, Listening, Served, serving_until_taken};
-pub use login::Login;
+pub use login::{Login, login_line};
 pub use loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback, UNBLOCK_TIMEOUT};
 pub use node::{NodeLocation, NodeStart};
 pub use outgoing::Outgoing;

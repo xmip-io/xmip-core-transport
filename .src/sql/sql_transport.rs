@@ -130,7 +130,7 @@ impl<W: Wire> SqlTransport<W> {
     /// The password the login presents; none where empty.
     #[must_use]
     pub fn with_password(mut self, password: impl Into<String>) -> Self {
-        self.login.password = password.into();
+        self.login.password = crate::Zeroizing::new(password.into());
         self
     }
 
@@ -447,7 +447,7 @@ mod tests {
             _presenting: Option<&Presenting>,
             _timeout: Option<Duration>,
         ) -> Result<Self::Client> {
-            if login.password == "wrong" {
+            if login.password.as_str() == "wrong" {
                 return Err(TransportError::permanent("refused"));
             }
             Ok(Arc::clone(&self.0))
