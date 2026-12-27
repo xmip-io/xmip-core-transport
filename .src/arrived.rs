@@ -46,6 +46,7 @@ pub struct Arrived {
     // Supplied only by the receiving transport, never inferred from client headers.
     record: Option<[u8; 32]>,
     position: Option<String>,
+    batched: bool,
     pub origin_uri: String,
     body: Box<dyn Read + Send>,
     headers: Headers,
@@ -71,6 +72,7 @@ impl Arrived {
             reserved_message: None,
             record: None,
             position: None,
+            batched: false,
             arriving: Arriving::Pushed,
             acknowledgement,
         }
@@ -90,6 +92,24 @@ impl Arrived {
             self.record = Some(digest.finish());
         }
         self
+    }
+
+    /// The same arrival, one of a batch its far end hears one answer for
+    /// and sends again whole: every arrival of its receive is published in
+    /// one write, or, where any failed, none is, so none is published again
+    /// when the batch returns. For a protocol whose arrivals carry no record
+    /// it assigned; one that does is known when it returns
+    /// ([`Arrived::with_record`]).
+    #[must_use]
+    pub const fn batched(mut self) -> Self {
+        self.batched = true;
+        self
+    }
+
+    /// Whether it is one of a batch published whole ([`Arrived::batched`]).
+    #[must_use]
+    pub const fn is_batched(&self) -> bool {
+        self.batched
     }
 
     /// Resume after this record once its publication is durable.
