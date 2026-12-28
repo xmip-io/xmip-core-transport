@@ -73,9 +73,10 @@ pub fn accept_tcp(
     timeout: Option<Duration>,
 ) -> Result<(TcpStream, SocketAddr)> {
     let (mut stream, peer) = accept_within(listener, timeout, NOTHING_CONNECTED)?;
-    accepted(&stream, timeout)?;
-    let peer = net::fronted(&mut stream, peer)?;
-    Ok((stream, peer))
+    let fronted = accepted(&stream, timeout)
+        .and_then(|()| Ok(net::fronted(&mut stream, peer)?))
+        .map_err(|error| crate::turned::stalled(Some(peer), error))?;
+    Ok((stream, fronted))
 }
 
 /// What [`accept_tcp`] says did not happen within its timeout.
@@ -234,10 +235,13 @@ pub fn accept_within<A: Acceptor>(
     nobody: &str,
 ) -> Result<A::Accepted> {
     let Some(timeout) = timeout else {
-        return listener
+        loop {
             // bounded: the None arm: a listening Receive Location waits as long as it runs
-            .accept_now()
-            .map_err(|e| classify("accepting a connection", &e));
+            match listener.accept_now() {
+                Err(gone) if gone.kind() == ErrorKind::ConnectionAborted => {}
+                taken => return taken.map_err(|e| classify("accepting a connection", &e)),
+            }
+        }
     };
     listener
         .nonblocking(true)
@@ -248,15 +252,19 @@ pub fn accept_within<A: Acceptor>(
         // bounded: non-blocking, each wait inside the deadline above
         match listener.accept_now() {
             Ok(accepted) => break Ok(accepted),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+            // Nobody there, or a peer that hung up before it was taken.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::ConnectionAborted
+                ) =>
+            {
                 let left =
                     deadline.map_or(timeout, |at| at.saturating_duration_since(Instant::now()));
                 if left.is_zero() {
-                    break Err(TransportError::retryable(format!(
-                        "{nobody} within {} ms",
-                        timeout.as_millis()
-                    ))
-                    .at("accepting a connection"));
+                    let quiet = format!("{nobody} within {} ms", timeout.as_millis());
+                    let quiet = TransportError::retryable(quiet).at("accepting a connection");
+                    break Err(crate::turned::ran_out(quiet));
                 }
                 match listener.wait_ready(left) {
                     Err(error) if error.kind() != ErrorKind::Interrupted => {

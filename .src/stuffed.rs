@@ -7,6 +7,13 @@
 //! Xmip octet block adds and removes a separate framing CRLF, preserving
 //! empty, unterminated and already terminated Streams without guessing.
 //!
+//! **A bare LF is a line's end to a mail server that is not Xmip**, whatever
+//! RFC 5321 section 2.3.8 says: a period after one is doubled as after a
+//! CRLF, so no body ends its own block there and has the rest read as
+//! commands on Xmip's session. A server that takes CRLF alone keeps that
+//! period doubled. An octet block needs none of it: both peers agreed that
+//! CRLF alone ends a line, and its bytes come back as they were.
+//!
 //! **Stuffed as it is written** ([`Stuffing`]): a block is stuffed a piece
 //! at a time as its body is read, a line that straddles two pieces — its
 //! CR in one, its LF in the next, or a period opening a line at the start
@@ -49,7 +56,7 @@ pub fn mail_size(bytes: &[u8]) -> usize {
 }
 
 /// `bytes` as the block goes on the wire: a period doubled at the start and
-/// after every CRLF, then the terminator.
+/// after every line's end, then the terminator.
 #[must_use]
 pub fn stuff(bytes: &[u8]) -> Vec<u8> {
     Framing::Mail.encode(bytes)
@@ -59,35 +66,42 @@ impl Framing {
     /// Frame an in-memory block with the same writer used for streaming.
     #[must_use]
     pub fn encode(self, bytes: &[u8]) -> Vec<u8> {
-        let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len().saturating_add(8)));
+        let mut stuffing = Stuffing::new(Vec::with_capacity(bytes.len().saturating_add(8)), self);
         // Bytes held in memory take every write: nothing here fails.
         stuffing
             .write_all(bytes)
-            .and_then(|()| stuffing.finish(self))
+            .and_then(|()| stuffing.end())
             .unwrap_or_default()
     }
 }
 
 /// A writer that dot-stuffs what is written through it into `W`, a piece
 /// at a time: a period doubled where one starts a line — at the block's
-/// start and after every CRLF, the CR and the LF in one piece or two —
-/// every other byte as it is, and the terminator once the block ends
-/// ([`Stuffing::end`]).
+/// start and after every CRLF, the CR and the LF in one piece or two, and
+/// as [`Framing::Mail`] after a bare LF too — every other byte as it is,
+/// and the terminator once the block ends ([`Stuffing::end`]).
 #[derive(Debug)]
 pub struct Stuffing<W: Write> {
     inner: W,
-    /// Whether the next byte opens a line.
+    /// The framing agreed before the first byte.
+    framing: Framing,
+    /// Whether nothing was written yet, or a CRLF last: where the
+    /// terminator needs no break of its own.
+    broken: bool,
+    /// Whether a period written next is doubled.
     at_line_start: bool,
     /// Whether the last byte written was a CR.
     after_cr: bool,
 }
 
 impl<W: Write> Stuffing<W> {
-    /// A block about to be written into `inner`.
+    /// A block about to be written into `inner`, framed as `framing`.
     #[must_use]
-    pub const fn new(inner: W) -> Self {
+    pub const fn new(inner: W, framing: Framing) -> Self {
         Self {
             inner,
+            framing,
+            broken: true,
             at_line_start: true,
             after_cr: false,
         }
@@ -98,16 +112,8 @@ impl<W: Write> Stuffing<W> {
     ///
     /// # Errors
     /// Where `W` refused the terminator.
-    pub fn end(self) -> io::Result<W> {
-        self.finish(Framing::Mail)
-    }
-
-    /// End the block using the framing agreed before the first byte.
-    ///
-    /// # Errors
-    /// Where the final line cannot be written.
-    pub fn finish(mut self, framing: Framing) -> io::Result<W> {
-        let marker = if self.at_line_start && framing == Framing::Mail {
+    pub fn end(mut self) -> io::Result<W> {
+        let marker = if self.broken && self.framing == Framing::Mail {
             DOT
         } else {
             WITH_BREAK
@@ -129,7 +135,8 @@ impl<W: Write> Write for Stuffing<W> {
                 self.inner.write_all(b".")?;
                 run = at;
             }
-            self.at_line_start = byte == b'\n' && self.after_cr;
+            self.broken = byte == b'\n' && self.after_cr;
+            self.at_line_start = self.broken || (byte == b'\n' && self.framing == Framing::Mail);
             self.after_cr = byte == b'\r';
         }
         self.inner.write_all(bytes.get(run..).unwrap_or_default())?;
@@ -211,6 +218,17 @@ mod tests {
         assert_eq!(stuff(b""), b".\r\n");
     }
 
+    /// A server that takes a bare LF for a line's end reads no end of the
+    /// block in a body, nor the command after it: open problem 348.
+    #[test]
+    fn a_body_ends_no_block_behind_a_bare_lf_and_an_octet_block_keeps_its_bytes() {
+        let hostile = b"hi\n.\r\nMAIL FROM:<x@y>\r\n";
+        assert_eq!(stuff(hostile), b"hi\n..\r\nMAIL FROM:<x@y>\r\n.\r\n");
+        assert_eq!(stuff(b"a\n.\n"), b"a\n..\n\r\n.\r\n", "ended by a CRLF");
+        assert!(Framing::Octets.encode(hostile).starts_with(hostile));
+        assert_eq!(round(hostile), hostile);
+    }
+
     #[test]
     fn every_shape_of_bytes_comes_back_whole() {
         for bytes in [
@@ -236,7 +254,7 @@ mod tests {
 
     /// `pieces` written one after another through one [`Stuffing`].
     fn stuffed_in(pieces: &[&[u8]]) -> Vec<u8> {
-        let mut stuffing = Stuffing::new(Vec::new());
+        let mut stuffing = Stuffing::new(Vec::new(), Framing::Mail);
         for piece in pieces {
             stuffing.write_all(piece).expect("written");
         }
@@ -251,7 +269,7 @@ mod tests {
             (&[b"a\r", b"\n.b"], b"a\r\n..b\r\n.\r\n"),
             (&[b"a\r\n", b".b"], b"a\r\n..b\r\n.\r\n"),
             (&[b".", b"."], b"...\r\n.\r\n"),
-            (&[b"a\r", b"x\n.b"], b"a\rx\n.b\r\n.\r\n"),
+            (&[b"a\r", b"x\n", b".b"], b"a\rx\n..b\r\n.\r\n"),
             (&[b"", b".a", b""], b"..a\r\n.\r\n"),
         ];
         for (pieces, wire) in cases {

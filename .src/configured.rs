@@ -34,55 +34,26 @@
 //! `listening`.
 
 mod keeping;
+mod shared;
 
 use std::time::Duration;
 
-use xcore::settings::{Applies, Fixed, Given, Kind, Presence, Read, Setting, Settings};
+use xcore::settings::{Applies, Given, Read, Settings};
 
 use crate::error::Result;
 use crate::node::NodeStart;
 use crate::protocol::Transport;
 
 pub use keeping::{Keeping, KeptEnd};
+#[cfg(feature = "tls")]
+pub use shared::client_tls;
+pub use shared::{LEAVE_IN_PLACE, PERSISTENT, TIMEOUT, TLS, TLS_NAME, timeout};
 
-/// The setting a Location bounds its technology's waits on a far end by.
-pub const TIMEOUT: &str = "timeout";
-
-/// The [`TIMEOUT`] setting as a technology declares it among its
-/// [`Configured::SETTINGS`]: a duration, read on `applies`, meaning what
-/// `meaning` says in the technology's words. A Location that leaves it out
-/// waits `default` where there is one, and otherwise as the technology
-/// waits when given none, which its `meaning` says.
+/// What [`PERSISTENT`] says: true on the side that does not take it.
 #[must_use]
-pub const fn timeout(
-    applies: Applies,
-    default: Option<Duration>,
-    meaning: &'static str,
-) -> Setting {
-    Setting {
-        name: TIMEOUT,
-        kind: Kind::Duration,
-        presence: match default {
-            Some(default) => Presence::Default(Fixed::Duration(default)),
-            None => Presence::Optional,
-        },
-        meaning,
-        applies,
-    }
+pub fn persistent(settings: &Read) -> bool {
+    settings.optional_boolean(PERSISTENT.name).unwrap_or(true)
 }
-
-/// The setting that names what the certificate of a server a technology
-/// reaches in TLS is checked for, where it is not the address's host: one
-/// for every technology that checks one (the SQL ones and IBM MQ), placed
-/// here 2026-12-04 from `sql`, where IBM MQ read it until then.
-pub const TLS_NAME: Setting = Setting {
-    name: "tls_name",
-    kind: Kind::Text,
-    presence: Presence::Optional,
-    meaning: "The name the server's certificate is checked for; the address's host when left \
-              out.",
-    applies: Applies::Both,
-};
 
 /// What a technology keeps its timeout in: an `Option<Duration>`, waiting as
 /// long as it takes until it is given one, or a `Duration`, its own default
@@ -233,6 +204,18 @@ pub trait Configured: Transport + Sized {
     /// the far end could not be read.
     fn on_node(self, _node: &NodeStart) -> Result<Self> {
         Ok(self)
+    }
+
+    /// This transport serving `location`: what the runtime calls once, after
+    /// [`Configured::on_node`], with the Location as the cluster knows it,
+    /// `xmip:///<cluster>/ReceivePort/…/ReceiveLocation/<name>`, the same on
+    /// every node it runs on and another for every other Location. A
+    /// technology whose far end tells its clients apart by a name each gives
+    /// — an MQTT broker — makes one of it, compared whole and never read;
+    /// any other keeps nothing, as by default.
+    #[must_use]
+    fn at_location(self, _location: &str) -> Self {
+        self
     }
 
     /// This transport holding its far ends to the keys `pins` keeps: what
@@ -397,6 +380,8 @@ pub trait Configured: Transport + Sized {
 
 #[cfg(test)]
 mod tests {
+    use xcore::settings::{Fixed, Kind, Presence, Setting};
+
     use super::*;
     use crate::arrived::Arrived;
     use crate::direction::Directions;
@@ -427,6 +412,10 @@ mod tests {
         }
         fn sending(&self) -> crate::Sending {
             crate::Sending::Streamed("nothing is held, as nothing is sent")
+        }
+
+        fn taking(&self) -> crate::Taking {
+            crate::Taking::Streamed("nothing arrives, so nothing is held")
         }
         fn send_from(&self, _target: &str, _outgoing: crate::Outgoing<'_>) -> Result<()> {
             Ok(())

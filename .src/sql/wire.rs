@@ -13,9 +13,9 @@ use std::time::Duration;
 use ::sql::Dialect;
 use xcore::settings::{Read, Settings};
 
-use super::Rows;
 use super::declared::DATABASE;
 use super::sql_transport::SqlTransport;
+use super::{Destination, Rows, Value};
 use crate::error::Result;
 use crate::login::Login;
 use crate::pool::Pooled;
@@ -93,6 +93,17 @@ pub trait Wire: Clone + Default + Send + Sync + 'static {
         Ok(self)
     }
 
+    /// This wire on a node that is starting: what the runtime asks once, as
+    /// it builds a Location's transport, and never a surface that only
+    /// checks one. A wire that speaks through a library the machine must
+    /// have finds it here, so a node without it is refused as it starts.
+    ///
+    /// # Errors
+    /// Where the machine has not what this wire speaks through.
+    fn on_node(self) -> Result<Self> {
+        Ok(self)
+    }
+
     /// This wire presenting the client certificate `certificate_pem` holds
     /// — its chain, leaf first, and its key, one PEM text — in its TLS
     /// handshake where the server asks for one: built at each login, as
@@ -145,6 +156,20 @@ pub trait Wire: Clone + Default + Send + Sync + 'static {
     /// # Errors
     /// Where the server went away or answered with an error.
     fn execute(client: &mut Self::Client, sql: &str) -> Result<()>;
+
+    /// Insert `value` as the one column of one row, where `to` says,
+    /// committed as [`Wire::execute`] commits: the dialect's INSERT, the
+    /// value written into it as a literal in the dialect `client`'s session
+    /// reads. A wire whose server bounds a literal carries the value beside
+    /// the statement instead.
+    ///
+    /// # Errors
+    /// As [`Wire::execute`].
+    fn insert(client: &mut Self::Client, to: &Destination<'_>, value: &Value<'_>) -> Result<()> {
+        let dialect = Self::session_dialect(client).unwrap_or_else(Self::dialect);
+        let insert = dialect.insert(to.table, to.column, &value.literal(dialect));
+        Self::execute(client, &insert)
+    }
 
     /// The far end of `transport`'s loopback: one client accepted on
     /// `listener` and logged in as `transport` demands, and the Stream its

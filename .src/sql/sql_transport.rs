@@ -46,6 +46,7 @@ use crate::protocol::Transport;
 use crate::sending::Sending;
 use crate::socket;
 use crate::taken::Taken;
+use crate::taking::Taking;
 use crate::waiting::Waiting;
 
 /// A Location over a SQL database, its technology `W`.
@@ -350,25 +351,21 @@ impl<W: Wire> Transport for SqlTransport<W> {
         Sending::Gathered("an INSERT carries the body as one literal in its statement")
     }
 
-    /// Insert the bytes as one column of one row — in the dialect's binary
-    /// form, or as text where the column is declared to hold it — on the
+    fn taking(&self) -> Taking {
+        Taking::Whole("a query hands its column's value over whole")
+    }
+
+    /// Insert the bytes as one column of one row — as bytes, or as text
+    /// where the column is declared to hold it ([`Wire::insert`]) — on the
     /// connection kept for the server and database, logged in on the first
     /// send to them. A Stream that is not the column's text is refused
-    /// before any connection; a session that reads another dialect has its
-    /// literal written as it reads.
+    /// before any connection.
     fn send_from(&self, target: &str, outgoing: Outgoing<'_>) -> Result<()> {
         let bytes: &[u8] = &outgoing.gather()?;
         let to = destination(W::SCHEMES, target, &self.server, &self.database)?;
-        let literal = self.column.literal(bytes, W::dialect())?;
+        let value = self.column.value(bytes)?;
         self.exchange(to.server, to.database, |client| {
-            let insert = match W::session_dialect(client) {
-                Some(dialect) => {
-                    let literal = self.column.literal(bytes, dialect)?;
-                    dialect.insert(to.table, to.column, &literal)
-                }
-                None => W::dialect().insert(to.table, to.column, &literal),
-            };
-            W::execute(client, &insert)
+            W::insert(client, &to, &value)
         })
     }
 
@@ -387,7 +384,7 @@ mod tests {
     use ::sql::{Dialect, POSTGRESQL};
     use codec::unicode::Form;
     use xcore::lock::Locked;
-    use xcore::settings::{Applies, Settings, given};
+    use xcore::settings::{Applies, Given, Settings, given};
 
     use super::*;
     use crate::acknowledgement::Refusal;
@@ -417,6 +414,7 @@ mod tests {
             USER,
             QUERY,
             accept::ACCEPT,
+            accept::QUERY_CONSUMES,
             COLUMN,
             ENCODING,
             TIMEOUT,
@@ -480,13 +478,19 @@ mod tests {
     #[test]
     fn a_location_is_read_from_the_settings_every_sql_technology_declares() {
         SqlTransport::<Memory>::SETTINGS.assert_sound();
-        let receiving = [given("database", "orders"), given("user", "xmip")];
-        let built =
-            SqlTransport::<Memory>::open("db:1", Applies::Receive, &receiving).expect("built");
+        let mut receiving = vec![given("database", "orders"), given("user", "xmip")];
+        let read = |given: &[(String, Given)]| {
+            SqlTransport::<Memory>::open("db:1", Applies::Receive, given)
+        };
+        let refused = read(&receiving).expect_err("every row again at every poll");
+        assert!(refused.message.contains("query_consumes"), "{refused}");
+        SqlTransport::<Memory>::open("db:1", Applies::Send, &receiving).expect("sends");
+        receiving.push(("query_consumes".to_string(), Given::Boolean(true)));
+        let built = read(&receiving).expect("built");
         assert_eq!((built.server(), built.database()), ("db:1", "orders"));
         assert_eq!(built.login().user, "xmip");
         assert_eq!(built.query(), DEFAULT_QUERY);
-        assert_eq!(built.accept(), None, "nothing runs unless declared");
+        assert_eq!(built.accept(), None, "the query consumes what it reads");
         assert_eq!(built.column(), Column::Binary, "bytes unless declared");
         assert_eq!(built.timeout(), None);
         let more = [

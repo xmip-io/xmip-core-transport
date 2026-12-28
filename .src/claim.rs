@@ -17,6 +17,7 @@
 //!                 the recovery of what a starting node's name still holds
 //!   claiming.rs   one Location's claims: the stability check, the verdict,
 //!                 and what waits to go back
+//!   claiming/leaving.rs  what a Location leaves where it lies, unclaimed
 //!   hold.rs       a claimed artifact's acknowledgement, returned if let go
 //!   sited.rs      the endpoint's claim of one artifact, for any technology
 //!                 of the family

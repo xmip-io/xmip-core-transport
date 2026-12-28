@@ -8,8 +8,8 @@
 //! file-share and plant technologies connected, logged in and closed for
 //! every message they sent, and HTTP alone kept its connections, in a pool
 //! of its own; until 2026-09-28 their receives did the same for every poll.
-//! A subscription a receive keeps is drained by [`delivered`], which tells
-//! a quiet one from a broken one.
+//! What a receive takes from a subscription it keeps is
+//! [`subscription`](crate::subscription)'s.
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use xcore::lock::Locked;
 
 use crate::error::{Result, TransportError};
+use crate::subscription::Waits;
 
 /// What a pool keeps: a session that can say whether it can carry another
 /// exchange.
@@ -51,6 +52,7 @@ pub trait Pooled: Send {
 pub struct Pool<S, K = String> {
     kept: Arc<Mutex<BTreeMap<K, Vec<S>>>>,
     opened: Arc<AtomicUsize>,
+    waits: Arc<Waits>,
 }
 
 impl<S, K> Clone for Pool<S, K> {
@@ -58,6 +60,7 @@ impl<S, K> Clone for Pool<S, K> {
         Self {
             kept: Arc::clone(&self.kept),
             opened: Arc::clone(&self.opened),
+            waits: Arc::clone(&self.waits),
         }
     }
 }
@@ -67,6 +70,7 @@ impl<S, K> Default for Pool<S, K> {
         Self {
             kept: Arc::new(Mutex::new(BTreeMap::new())),
             opened: Arc::new(AtomicUsize::new(0)),
+            waits: Arc::default(),
         }
     }
 }
@@ -141,7 +145,7 @@ impl<S: Pooled, K: Ord> Pool<S, K> {
         Ok(session)
     }
 
-    fn run<Q, T>(
+    pub(crate) fn run<Q, T>(
         &self,
         key: &Q,
         mut session: S,
@@ -189,6 +193,11 @@ impl<S: Pooled, K: Ord> Pool<S, K> {
         self.opened.load(Ordering::Relaxed)
     }
 
+    /// Its receives' waits.
+    pub(crate) fn waits(&self) -> &Waits {
+        &self.waits
+    }
+
     fn all(&self) -> MutexGuard<'_, BTreeMap<K, Vec<S>>> {
         self.kept.locked()
     }
@@ -217,7 +226,7 @@ impl<S: Pooled, K: Ord> Pool<S, K> {
 
     /// A kept session for `key` that can still carry an exchange; the ones
     /// that cannot are dropped on the way.
-    fn take<Q>(&self, key: &Q) -> Option<S>
+    pub(crate) fn take<Q>(&self, key: &Q) -> Option<S>
     where
         K: Borrow<Q>,
         Q: Ord + ?Sized,
@@ -283,41 +292,6 @@ fn waiting(stream: &TcpStream) -> Option<bool> {
     };
     stream.set_nonblocking(false).ok()?;
     waiting
-}
-
-/// What a kept subscription delivers until it goes quiet, at most `most`:
-/// `next` asked for one delivery after another on `session`, until the far
-/// end closes (`None`), nothing comes within the session's timeout, or
-/// `most` arrived — the rest wait at the far end or in the socket, unanswered,
-/// for the next receive.
-///
-/// A timeout on a subscription the far end still holds is quiet, not a
-/// failure: the session is kept, subscribed, for the next receive, and what
-/// arrived meanwhile waits for it at the far end or in the socket. A
-/// failure after something arrived hands over what did — the session is
-/// let go by [`Pooled::usable`] when it is put back — rather than lose it.
-///
-/// # Errors
-/// Where `next` failed before anything arrived and the session cannot
-/// carry another exchange, or failed for good: [`Pool::exchange`] then
-/// goes again on a new session where this one was kept.
-pub fn delivered<S: Pooled, T>(
-    session: &mut S,
-    most: usize,
-    mut next: impl FnMut(&mut S) -> Result<Option<T>>,
-) -> Result<Vec<T>> {
-    let mut arrived = Vec::new();
-    while arrived.len() < most {
-        match next(session) {
-            Ok(Some(one)) => arrived.push(one),
-            Ok(None) => return Ok(arrived),
-            Err(error) if error.retryable && (!arrived.is_empty() || session.usable()) => {
-                return Ok(arrived);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(arrived)
 }
 
 #[cfg(test)]
@@ -448,47 +422,6 @@ mod tests {
             pool.kept(&1, gone, |_| Ok(())).is_err(),
             "a failed one is let go"
         );
-    }
-
-    #[test]
-    fn a_quiet_subscription_is_kept_and_a_broken_one_is_not() {
-        /// Delivers what it holds, then waits out its timeout; open or not.
-        struct Subscribed(Vec<u8>, bool);
-        impl Pooled for Subscribed {
-            fn usable(&mut self) -> bool {
-                self.1
-            }
-        }
-        let next = |session: &mut Subscribed| match session.0.pop() {
-            Some(one) => Ok(Some(one)),
-            None => Err(TransportError::retryable("timed out")),
-        };
-        let pool: Pool<Subscribed, u8> = Pool::new();
-        for _ in 0..5 {
-            let quiet = pool
-                .exchange(
-                    &1,
-                    || Ok(Subscribed(vec![2, 1], true)),
-                    |s| delivered(s, usize::MAX, next),
-                )
-                .expect("quiet");
-            assert!(quiet.len() <= 2);
-        }
-        assert_eq!(pool.opened(), 1, "a quiet subscription is kept");
-        // Closed after one delivery: that one is handed over, not lost.
-        let mut closing = Subscribed(vec![7], false);
-        assert_eq!(delivered(&mut closing, usize::MAX, next).expect("one"), [7]);
-        // Closed before any: a failure, so the pool opens a new one.
-        let broken = delivered(&mut Subscribed(Vec::new(), false), usize::MAX, next);
-        assert!(broken.expect_err("broken").retryable);
-        let ended = delivered(&mut Subscribed(Vec::new(), false), usize::MAX, |_| {
-            Ok(None::<u8>)
-        });
-        assert_eq!(ended.expect("the far end closed"), [] as [u8; 0]);
-        // No more than asked: the rest wait for the next receive.
-        let mut holding = Subscribed(vec![3, 2, 1], true);
-        assert_eq!(delivered(&mut holding, 2, next).expect("two"), [1, 2]);
-        assert_eq!(delivered(&mut holding, 2, next).expect("the rest"), [3]);
     }
 
     #[test]

@@ -11,10 +11,11 @@
 //! under the prefix a send's target names, or the Location's own
 //! ([`Naming::placed`]).
 
-use context::property::FILE_NAME;
+pub use context::property::FILE_NAME;
 use xcore::settings::{Applies, Kind, Presence, Read, Setting};
 
 use crate::error::{Result, TransportError};
+use crate::one_line::ends_a_line;
 use crate::outgoing::Outgoing;
 
 /// What a Location's name pattern writes the Message's identifier as.
@@ -114,9 +115,10 @@ impl Naming {
 /// # Errors
 ///
 /// A Message carrying neither a file name nor an identifier, or a name
-/// that is not one file's — empty, a path, `.` or `..`, or one Windows
-/// writes elsewhere ([`elsewhere_on_windows`]) — permanently: asking again
-/// names it no differently.
+/// that is not one file's — empty, a path, `.` or `..`, one with a line end
+/// or a NUL in it ([`ends_a_line`]), or one Windows writes elsewhere
+/// ([`elsewhere_on_windows`]) — permanently: asking again names it no
+/// differently.
 pub fn file_name(
     outgoing: &Outgoing<'_>,
     pattern: Option<&str>,
@@ -151,6 +153,12 @@ pub fn file_name(
     if !plain {
         return Err(TransportError::permanent(format!(
             "'{name}' names no file of its own in '{place}'"
+        )));
+    }
+    if ends_a_line(name.as_bytes()) {
+        return Err(TransportError::permanent(format!(
+            "{name:?} names no file in '{place}': a line end or a NUL in it would end a \
+             server's command early"
         )));
     }
     if elsewhere_on_windows(&name) {
@@ -242,7 +250,17 @@ mod tests {
         let refused = file_name(&held, None, "", "out").expect_err("nothing names it");
         assert!(refused.message.contains(FILE_NAME), "{}", refused.message);
         assert!(!refused.retryable);
-        for name in ["", ".", "..", "a/b", "a\\b", "C:x"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "a\r\nDELE orders.edi",
+            "a\nb",
+            "a\0b",
+        ] {
             let path = received_as(Some(name));
             let held = Outgoing::held(b"x").carrying(&path);
             let refused = file_name(&held, None, "", "out").expect_err(name);

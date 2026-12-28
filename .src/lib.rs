@@ -46,6 +46,8 @@
 //!                       and the object stores; its Send Location's `name` pattern
 //!   sending.rs          whether a technology sends a body as it reads it or gathers
 //!                       it whole first, and why
+//!   taking.rs           whether a technology hands a Message over as it arrives or
+//!                       takes it whole first, and why
 //!   acknowledgement.rs  what the far end is told once the receive cycle ended: the
 //!                       verdict, or why the protocol could not defer (at-most-once)
 //!   taken.rs            what a far end took whole, already answered
@@ -123,13 +125,24 @@
 //!   socket.rs           binding, accepting (waiting on readiness), connecting and
 //!                       splitting sockets; a datagram socket bound, a group joined,
 //!                       one datagram taken with its sender (socket/)
+//!   connected.rs        a client's connection, in the clear or in Xmip's TLS as its
+//!                       Location asks, as a reader and a writer (tls)
 //!   sender.rs           the datagram socket a UDP technology sends from, bound once
 //!                       per address family and kept
 //!   pool.rs             the sessions a transport keeps between sends and receives,
 //!                       by address: opened and logged in once, reused, replaced
-//!                       when broken; a kept subscription drained until quiet; a
-//!                       delivery answered on the session it came on, or not at all
+//!                       when broken; a delivery answered on the session it came
+//!                       on, or not at all
+//!   subscription.rs     what a receive takes from a subscription a pool keeps: what
+//!                       has come at once, a wait only where nothing has, and the
+//!                       stop that ends it
 //!   login.rs            a user and the password it logs in with
+//!   left_lying.rs       what a listing leaves where it lies, no claim to be had of it or
+//!                       its name no Unicode text: the rest taken, each told once
+//!   one_line.rs         what is written into a line protocol's command ends no line: ftp,
+//!                       smtp, pop3, nats, and every file name
+//!   fragmented.rs       a Stream cut into fragments that name it and their place, put
+//!                       together whole or not at all: knx, lorawan, hart
 //!   stuffed.rs          the dot-stuffed block mail speaks: smtp, pop3
 //!   sql.rs              a send target read, the fixed table a SQL far end serves, and the
 //!                       declared payload column: binary, or text in its Unicode form, written
@@ -187,6 +200,8 @@ pub mod carrier;
 pub mod claim;
 pub mod concurrent;
 pub mod configured;
+#[cfg(feature = "tls")]
+pub mod connected;
 pub mod contiguous;
 pub mod deadline;
 pub mod destination;
@@ -195,6 +210,7 @@ pub mod direction;
 pub mod echo;
 pub mod error;
 pub mod file_name;
+pub mod fragmented;
 #[cfg(feature = "tls")]
 pub mod guard;
 pub mod headers;
@@ -204,6 +220,7 @@ pub mod in_memory;
 pub mod kept;
 #[cfg(any(test, feature = "test-support"))]
 pub mod latency;
+pub mod left_lying;
 pub mod line;
 #[cfg(any(test, feature = "test-support"))]
 pub mod lines;
@@ -214,6 +231,7 @@ pub mod loopback;
 #[cfg(any(test, feature = "test-support"))]
 pub mod made;
 pub mod node;
+pub mod one_line;
 pub mod outgoing;
 #[cfg(any(test, feature = "test-support"))]
 pub mod payload;
@@ -234,7 +252,9 @@ pub mod sql;
 pub mod stand_in;
 pub mod standing;
 pub mod stuffed;
+pub mod subscription;
 pub mod taken;
+pub mod taking;
 pub mod together;
 pub mod turned;
 #[cfg(any(test, feature = "test-support"))]
@@ -259,7 +279,7 @@ pub use authenticate::present::{Channel, Exchange, Form, Frame, Said, Step};
 pub use authenticate::zeroed::Zeroizing;
 pub use carrier::Carrier;
 pub use claim::{Artifact, Claimed, NoNativeClaim, ResourceClaim};
-pub use configured::{Configured, TLS_NAME};
+pub use configured::{Configured, LEAVE_IN_PLACE, PERSISTENT, TLS, TLS_NAME};
 pub use direction::Directions;
 pub use error::{Result, TransportError};
 #[cfg(feature = "tls")]
@@ -278,7 +298,9 @@ pub use refused::Refused;
 pub use secured::Secured;
 pub use sending::Sending;
 pub use sharing::{Shared, Sharing};
+pub use subscription::Subscribed;
 pub use taken::Taken;
+pub use taking::Taking;
 pub use turned::{Turned, TurnedAway};
 pub use waiting::{Heard, Notice, Waiting};
 

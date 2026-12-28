@@ -3,8 +3,8 @@
 //! ADR-0024, amendments 2026-09-26 and 2026-10-13: a file is claimed by
 //! taking its turn, created only where nothing of that name exists, then
 //! renaming it to a name recording the claimant; the file family — a local
-//! or shared directory, FTP, FTPS, SFTP — offers both steps, each in its
-//! own words. A [`ClaimSite`] is one such location, addressed by the names
+//! or shared directory, FTP, FTPS, SFTP, SMB, NFS — offers both steps, each
+//! in its own words. A [`ClaimSite`] is one such location, addressed by the names
 //! in it; the sequence itself, the names and the recovery are written once,
 //! in [`super::Claimant`] and [`super::Claiming`], and every technology of
 //! the family implements only these.
@@ -16,6 +16,14 @@
 //! | rename | rename | `RNFR`, `RNTO` | `RENAME` |
 //! | restore | hard link, then remove | `RNFR`, `RNTO` where the name is free | `RENAME` |
 //! | delete | remove | `DELE` | `REMOVE` |
+//!
+//! | operation | SMB | NFS |
+//! | --- | --- | --- |
+//! | list | `QUERY_DIRECTORY` | `READDIR`, a `LOOKUP` for each stamp |
+//! | take a turn | `CREATE` with `FILE_CREATE` | `CREATE`, `GUARDED` |
+//! | rename | `FileRenameInformation` | `RENAME` |
+//! | restore | `FileRenameInformation`, never replacing | `LINK`, then `REMOVE` |
+//! | delete | `FILE_DELETE_ON_CLOSE` | `REMOVE` |
 //!
 //! On Windows a drop directory's turn is the dropped file itself, opened to
 //! write and sharing no writer: one open where a new file took four changes
@@ -60,6 +68,14 @@ pub trait ClaimSite {
     /// # Errors
     /// Where the location could not be listed.
     fn listed(&self) -> Result<Vec<Listed<Self::Stamp>>>;
+
+    /// The names the last [`ClaimSite::listed`] left out because their bytes
+    /// are no Unicode text, each as far as it reads: said once each
+    /// ([`crate::left_lying::LeftLying`]), never a reason to stop listing.
+    /// None, unless a technology says.
+    fn passed_over(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Whether [`ClaimSite::listed`] stamps what it lists. `false` where the
     /// far end names its files without their stamps, which cost a question

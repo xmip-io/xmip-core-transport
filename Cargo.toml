@@ -35,7 +35,7 @@ mariadb = ["dep:mariadb", "tls"]
 # beside (latency.rs, over xcore::latency). A technology asks for it from its
 # dev-dependencies, so the fixtures reach its tests and never a production
 # build (ADR-0044).
-test-support = ["xcore/test-support"]
+test-support = ["xcore/test-support", "tls?/test-support"]
 
 [dependencies]
 # The encoding primitives: XML character data as every reader in the estate

@@ -8,6 +8,7 @@ use crate::direction::Directions;
 use crate::error::Result;
 use crate::outgoing::Outgoing;
 use crate::sending::Sending;
+use crate::taking::Taking;
 use crate::turned::Turned;
 use crate::waiting::{Heard, Notice, Waiting};
 
@@ -74,6 +75,11 @@ pub trait Transport {
         Turned::default()
     }
 
+    /// The node stops: end the wait of a receive under way, and wait in none
+    /// after. What has come is still handed over. Nothing to end, where a
+    /// technology does not say: its receives end within its own timeout.
+    fn stop_waiting(&self) {}
+
     /// Whether this technology's arrivals are told in order, before the
     /// next receive, or each on its own, and why. No default: every
     /// technology says, in its own words.
@@ -132,6 +138,12 @@ pub trait Transport {
     /// every technology says. The runtime's byte budget for sends counts
     /// what a send holds by it.
     fn sending(&self) -> Sending;
+
+    /// Whether this technology hands a Message over as it arrives, or takes
+    /// it whole first — and why. No default: every technology says. A node
+    /// refuses to start a Receive Location that takes large Messages on one
+    /// that takes them whole.
+    fn taking(&self) -> Taking;
 
     /// Deliver `outgoing` to a target expressed in this protocol's own
     /// terms: its body read from the Ledger a chunk at a time, written on

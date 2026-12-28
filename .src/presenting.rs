@@ -46,6 +46,18 @@ mod presented;
 
 pub use presented::{By, Presented};
 
+/// The channel a connection to `server`, `host` or `host:port`, is, as an
+/// identity presented on it is told: `protected` where TLS guards it, and to
+/// this machine where `server` names it ([`net::authority::names_loopback`]).
+/// Every technology presenting on a connection it makes asks here, so one
+/// rule says where a secret may be said in the clear
+/// ([`Channel::keeps_a_secret`]).
+#[must_use]
+pub fn channel_to(server: &str, protected: bool) -> Channel {
+    let host = net::authority::host_of(server);
+    Channel::protected_if(protected).to_this_machine_if(net::authority::names_loopback(host))
+}
+
 /// Whose the identities a Location presents are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Whose {

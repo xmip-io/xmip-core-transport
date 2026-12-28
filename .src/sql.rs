@@ -41,7 +41,7 @@ pub mod sql_transport;
 pub mod wire;
 
 #[cfg(feature = "tls")]
-pub use declared::client_tls;
+pub use crate::configured::client_tls;
 pub use declared::{DATABASE, DEFAULT_QUERY, QUERY, TIMEOUT, TLS, USER};
 pub use sql_transport::SqlTransport;
 pub use wire::{Probe, Wire};
@@ -104,8 +104,17 @@ impl Column {
     /// A text column's Stream that is not its declared form, or that holds
     /// a NUL, which no text column keeps.
     pub fn literal(self, bytes: &[u8], dialect: &Dialect) -> Result<String> {
+        self.value(bytes).map(|value| value.literal(dialect))
+    }
+
+    /// What a send inserts `bytes` as: the bytes for a binary column, the
+    /// text they are in its declared form for a text one.
+    ///
+    /// # Errors
+    /// As [`Column::literal`].
+    pub fn value(self, bytes: &[u8]) -> Result<Value<'_>> {
         let Self::Text(form) = self else {
-            return Ok(dialect.quote_bytes(bytes));
+            return Ok(Value::Bytes(bytes));
         };
         let text = form.decode(bytes).map_err(|error| {
             TransportError::permanent(format!(
@@ -118,7 +127,7 @@ impl Column {
                 "the column holds text and this Stream carries a NUL, which no text column keeps",
             ));
         }
-        Ok(dialect.quote_text(&text))
+        Ok(Value::Text(text))
     }
 
     /// The bytes a value read back as text stands for: the bytes the
@@ -148,6 +157,27 @@ impl Column {
             (_, Literal::Bytes(bytes)) => bytes,
             (Self::Text(form), Literal::Text(text)) => form.encode(&text),
             (Self::Binary, Literal::Text(text)) => text.into_bytes(),
+        }
+    }
+}
+
+/// One value a send inserts, as its column holds it: what a wire writes
+/// into its statement as a literal, or carries beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value<'a> {
+    /// A binary column's bytes.
+    Bytes(&'a [u8]),
+    /// A text column's text.
+    Text(String),
+}
+
+impl Value<'_> {
+    /// The literal `dialect` writes this value as.
+    #[must_use]
+    pub fn literal(&self, dialect: &Dialect) -> String {
+        match self {
+            Self::Bytes(bytes) => dialect.quote_bytes(bytes),
+            Self::Text(text) => dialect.quote_text(text),
         }
     }
 }

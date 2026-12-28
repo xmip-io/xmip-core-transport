@@ -34,7 +34,8 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Waiting {
     /// The receive waits until something arrives or its own wait runs
-    /// out: the runtime asks again at once.
+    /// out: the runtime asks again at once, and after a failure asking
+    /// again may mend, once the Location's backoff is over.
     Waits(&'static str),
     /// The receive looks and returns at once: after one that found
     /// nothing, the runtime waits its poll interval before it asks again.

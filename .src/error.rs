@@ -34,7 +34,7 @@ pub type Result<T> = std::result::Result<T, TransportError>;
 /// folder (ADR-0028, amendment 2026-12-08). No receive asks again at once
 /// for it: a listener is bound as its Location opens, where a refusal
 /// refuses the node's start (`crate::kept`), a refused accept is that one
-/// caller's, and a polled receive that may mend backs off.
+/// caller's, and a receive that may mend backs off.
 ///
 /// A [`TransportError`] an `io::Error` carries — a body's fetch failed, and
 /// its reader handed the failure on as `std::io::Read` must — is judged
@@ -156,9 +156,8 @@ impl From<asn1::Asn1Error> for TransportError {
 /// A network primitive's failure: a connection's judged by its kind as
 /// [`classify`] judges one, a refused permission aside, anything else — an
 /// answer that is not HTTP, a URL that is not one — permanent. A connect a
-/// local firewall rule refuses (`EPERM`, `EACCES`) stays permanent: a
-/// broker's receive connects as it waits, and one that may mend is asked
-/// again at once (`crate::Waiting::Waits`).
+/// local firewall rule refuses (`EPERM`, `EACCES`) stays permanent: the rule
+/// is there until an operator changes it.
 impl From<net::NetError> for TransportError {
     fn from(error: net::NetError) -> Self {
         Self {
@@ -280,8 +279,8 @@ mod tests {
         // As the operating system says it: EACCES, and Windows' access denied.
         let denied = io::Error::from(io::ErrorKind::PermissionDenied);
         assert!(classify("creating", &denied).retryable);
-        // A network primitive's refused permission is a connect, which a
-        // waiting receive would ask again at once: it stays permanent.
+        // A network primitive's refused permission is a connect a firewall
+        // rule refuses until an operator changes it: it stays permanent.
         let connect = net::NetError::from_io("connecting", &denied);
         assert!(!TransportError::from(connect).retryable);
     }

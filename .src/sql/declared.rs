@@ -5,8 +5,6 @@
 //! its declaration with its own, once each; until 2026-11-13 six
 //! technologies wrote each of them out themselves.
 
-#[cfg(feature = "tls")]
-use xcore::settings::Read;
 use xcore::settings::{Applies, Fixed, Kind, Presence, Setting};
 
 /// What a Receive Location runs unless told otherwise.
@@ -53,21 +51,4 @@ pub const TIMEOUT: Setting = crate::configured::timeout(
 /// The setting a SQL technology that guards its connections names its TLS
 /// by: on or off, the meaning — when in the login TLS starts — the
 /// technology's own.
-pub const TLS: &str = "tls";
-
-/// What [`TLS`] and [`crate::TLS_NAME`] ask of a client: the server's
-/// certificate checked against the operating system's trust store, for the
-/// name given or the address's host; `None` where [`TLS`] is off. One
-/// reading for `MariaDB`, MySQL and DB2, which each carried it until
-/// 2026-11-13.
-#[cfg(feature = "tls")]
-#[must_use]
-pub fn client_tls(settings: &Read) -> Option<tls::ClientSettings> {
-    (settings.optional_boolean(TLS) == Some(true)).then(|| {
-        let native = tls::ClientSettings::native();
-        match settings.optional_text(crate::TLS_NAME.name) {
-            Some(name) => native.named(name),
-            None => native,
-        }
-    })
-}
+pub const TLS: &str = crate::TLS.name;

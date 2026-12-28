@@ -94,6 +94,8 @@ enum Input {
     None,
     Datagram(SocketAddr),
     Frame,
+    Quiet,
+    Stalled(Option<SocketAddr>),
 }
 
 thread_local! {
@@ -108,18 +110,52 @@ pub(crate) fn datagram(peer: SocketAddr) {
     INPUT.set(Input::Datagram(peer));
 }
 
+/// `error`, a receive's own wait that ran out with nobody there: marked, so
+/// the runtime reads the receive as one that found nothing and asks again at
+/// once, where a failure rests the Location's backoff ([`receive`]).
+#[must_use]
+pub fn ran_out(error: TransportError) -> TransportError {
+    INPUT.set(Input::Quiet);
+    error
+}
+
+/// `error`, what one peer did to its own delivery — hung up as it was taken,
+/// went quiet part way through — `peer` where it has an address: marked, so
+/// that peer is turned away and the next is asked for at once, never behind a
+/// rest one peer's failure would cost them all.
+#[must_use]
+pub fn stalled(peer: Option<SocketAddr>, error: TransportError) -> TransportError {
+    INPUT.set(Input::Stalled(peer));
+    error
+}
+
+/// `error`, what a receive's own wait ended with, said from `context` and
+/// judged as [`classify`](crate::error::classify) judges it: one that ran out
+/// with nobody there is marked so, and is no failure to [`receive`].
+#[must_use]
+pub fn waited(context: &str, error: &std::io::Error) -> TransportError {
+    let judged = crate::error::classify(context, error);
+    if net::timed_out(error) {
+        ran_out(judged)
+    } else {
+        judged
+    }
+}
+
 /// Mark a failed decode of a frame that has already left the device.
 ///
 /// # Errors
 /// Returns the original decoder error unchanged.
 pub fn frame<T>(decoded: crate::error::Result<T>) -> crate::error::Result<T> {
-    if decoded.is_err() {
+    // One asking again may mend is no malformed frame: it keeps its own mark.
+    if decoded.as_ref().is_err_and(|why| !why.retryable) {
         INPUT.set(Input::Frame);
     }
     decoded
 }
 
-/// Separate a consumed packet's rejection from the Location's own failures.
+/// Separate a consumed packet's rejection, and a wait that ran out, from the
+/// Location's own failures: a wait that ran out found nothing.
 /// Only the outer receive loop consumes this evidence. Direct protocol calls
 /// still return their original errors.
 ///
@@ -132,17 +168,19 @@ pub fn receive<T>(
     let before = INPUT.replace(Input::None);
     let result = turn();
     let input = INPUT.replace(before);
-    match result {
-        Err(why) if !why.retryable => {
-            match input {
-                Input::None => return Err(why),
-                Input::Datagram(peer) => turned.away(peer, why),
-                Input::Frame => turned.beyond = turned.beyond.saturating_add(1),
-            }
-            Ok(Vec::new())
-        }
-        other => other,
+    let why = match result {
+        Ok(taken) => return Ok(taken),
+        Err(why) => why,
+    };
+    match input {
+        Input::Quiet if why.retryable => {}
+        Input::Stalled(Some(peer)) => turned.away(peer, why),
+        Input::Datagram(peer) if !why.retryable => turned.away(peer, why),
+        Input::Stalled(None) => turned.beyond = turned.beyond.saturating_add(1),
+        Input::Frame if !why.retryable => turned.beyond = turned.beyond.saturating_add(1),
+        _ => return Err(why),
     }
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -183,6 +221,47 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_wait_that_ran_out_found_nothing_and_a_refused_connection_failed() {
+        use crate::socket;
+        use std::time::Duration;
+        let mut turned = Turned::new();
+        let wait = Some(Duration::from_millis(1));
+        let (silent, _) = socket::bind_udp("127.0.0.1:0", wait).expect("listen");
+        let datagram = || socket::receive_datagram(&silent, &mut [0; 8]).map(|_| vec![1_u8]);
+        assert_eq!(
+            receive(datagram, &mut turned).expect("quiet"),
+            [] as [u8; 0]
+        );
+        let (listener, _) = socket::bind_tcp("127.0.0.1:0").expect("listen");
+        let accept = || socket::accept_tcp(&listener, wait).map(|_| vec![1_u8]);
+        assert_eq!(receive(accept, &mut turned).expect("quiet"), [] as [u8; 0]);
+        let nobody = net::fixture::unheld().to_string();
+        let refused = || socket::connect_tcp(&nobody, wait).map(|_| vec![1_u8]);
+        let failed = receive(refused, &mut turned).expect_err("nobody listens there");
+        assert!(failed.retryable, "{failed}");
+        assert!(turned.is_empty());
+    }
+
+    #[test]
+    fn a_peer_that_stalls_is_turned_away_and_fails_no_receive() {
+        let mut turned = Turned::new();
+        let peer: SocketAddr = "192.0.2.10:4711".parse().expect("an address");
+        for from in [Some(peer), None] {
+            let quiet = || Err(stalled(from, TransportError::retryable("it went quiet")));
+            let received = receive::<u8>(quiet, &mut turned).expect("the next is asked for");
+            assert_eq!(received, [] as [u8; 0]);
+        }
+        assert_eq!((turned.callers[0].peer, turned.beyond), (peer, 1));
+        // A wait that ran out inside what a decoder is handed stays one.
+        let waited = || frame(Err(ran_out(TransportError::retryable("no frame"))));
+        assert_eq!(
+            receive::<u8>(waited, &mut turned).expect("quiet"),
+            [] as [u8; 0]
+        );
+        assert_eq!(turned.beyond, 1);
     }
 
     #[test]

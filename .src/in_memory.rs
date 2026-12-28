@@ -12,6 +12,10 @@
 
 use std::collections::BTreeMap;
 
+/// At most this many objects are answered at a time by a far end in this
+/// process, as S3 and Google Cloud Storage answer them.
+pub const PAGE: usize = 1000;
+
 /// Objects keyed `bucket/name`, each with its bytes and the number of the
 /// write that made it: its `ETag`, its generation.
 #[derive(Debug, Clone, Default)]
@@ -83,6 +87,25 @@ impl Objects {
             name.starts_with(prefix)
                 .then_some((name, bytes.as_slice(), stamp))
         })
+    }
+
+    /// One page of [`Objects::listed`]: at most [`PAGE`] objects named past
+    /// `after`, a page's token, and the token of the next where there is one
+    /// — the last name on it, which a client keeps to itself.
+    #[must_use]
+    pub fn page<'a>(
+        &'a self,
+        bucket: &'a str,
+        prefix: &'a str,
+        after: Option<&str>,
+    ) -> (Vec<Listed<'a>>, Option<&'a str>) {
+        let mut listed = self
+            .listed(bucket, prefix)
+            .skip_while(|(name, ..)| after.is_some_and(|after| *name <= after));
+        let page: Vec<Listed<'a>> = listed.by_ref().take(PAGE).collect();
+        let more = listed.next().is_some();
+        let next = page.last().filter(|_| more).map(|(name, ..)| *name);
+        (page, next)
     }
 }
 

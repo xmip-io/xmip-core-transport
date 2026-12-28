@@ -56,6 +56,7 @@ use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
 use crate::error::{Result, TransportError};
+use crate::left_lying::LeftLying;
 use crate::refused::Refused;
 use crate::turned::Turned;
 
@@ -65,6 +66,7 @@ use heard::Finished;
 use undecided::{Listing, Taking, Undecided};
 
 mod heard;
+mod leaving;
 mod returned;
 mod undecided;
 
@@ -108,9 +110,10 @@ struct Inner<S> {
     /// What the far end's notification heard finished ([`Claiming::heard`]).
     heard: Mutex<Finished>,
     refused: Refused<String, S>,
-    /// What cannot be claimed under any name the far end holds, until the
-    /// runtime asks ([`Claiming::turned_away`]).
-    turned: Mutex<Turned>,
+    /// What cannot be claimed under any name the far end holds, or is
+    /// listed under a name that is no text, until the runtime asks
+    /// ([`Claiming::turned_away`]).
+    left: LeftLying,
     held: Mutex<BTreeMap<String, Held>>,
 }
 
@@ -146,7 +149,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                 listed: Mutex::default(),
                 heard: Mutex::default(),
                 refused: Refused::default(),
-                turned: Mutex::default(),
+                left: LeftLying::default(),
                 held: Mutex::default(),
             }),
         }
@@ -165,11 +168,12 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
     }
 
     /// The artifacts left where they lie, unclaimed, because the far end can
-    /// hold none of their claimed names, since this was last asked: each once
-    /// while it lies unchanged.
+    /// hold none of their claimed names or lists them under a name that is no
+    /// Unicode text, since this was last asked: each once while it lies
+    /// unchanged.
     #[must_use]
     pub fn turned_away(&self) -> Turned {
-        std::mem::take(&mut *self.inner.turned.locked())
+        self.inner.left.turned_away()
     }
 
     /// Whether `name`, not claimed now, never can be: then refused as it lies,
@@ -190,7 +194,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
             self.inner.refused.remember(name.to_owned(), stamp.clone());
         }
         let why = TransportError::permanent(why);
-        self.inner.turned.locked().unclaimed(name.to_owned(), why);
+        self.inner.left.unclaimed(name.to_owned(), why);
         true
     }
 
@@ -256,8 +260,9 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
         // Where the listing names files without their stamps, each stamp is
         // asked as it is needed (`ClaimSite::stamps_listed`).
         let stamped = site.stamps_listed();
-        let found: Vec<_> = site
-            .listed()?
+        let found = site.listed()?;
+        self.inner.left.listed(site.passed_over());
+        let found: Vec<_> = found
             .into_iter()
             .filter(|(name, _)| may_arrive(name))
             .collect();

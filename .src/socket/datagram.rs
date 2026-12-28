@@ -88,7 +88,7 @@ pub fn receive_datagram<'b>(
     crate::turned::reading();
     let (read, peer) = socket
         .recv_from(buffer)
-        .map_err(|e| classify("receiving a datagram", &e))?;
+        .map_err(|e| crate::turned::waited("receiving a datagram", &e))?;
     let room = buffer.len();
     let taken = buffer.get(..read).ok_or_else(|| {
         TransportError::permanent(format!(

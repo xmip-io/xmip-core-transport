@@ -71,6 +71,33 @@ pub use claims::Claims;
 /// generation.
 pub type Object = (String, String);
 
+/// One answer of a listing: the objects it names and, where it is not the
+/// last, the token the next is asked by.
+pub type Page = (Vec<Object>, Option<String>);
+
+/// Every object of a listing followed to its end: `page` asked first by no
+/// token, then by the token each answer gives, until one gives none, or an
+/// empty one. A service answers a thousand objects at a time or five, and
+/// may answer none and a token: only no token ends a listing.
+///
+/// # Errors
+/// Where a page could not be had, or gives the token it was asked by, which
+/// would list it for ever: a listing in part is never handed on as a whole.
+pub fn followed(mut page: impl FnMut(Option<&str>) -> Result<Page>) -> Result<Vec<Object>> {
+    let (mut objects, mut next) = page(None)?;
+    while let Some(token) = next.filter(|token| !token.is_empty()) {
+        let (more, after) = page(Some(&token))?;
+        if after.as_deref() == Some(token.as_str()) {
+            return Err(protocol_error(
+                "a listing that gives the token it was asked by, so it never ends",
+            ));
+        }
+        objects.extend(more);
+        next = after;
+    }
+    Ok(objects)
+}
+
 /// What a store answers when asked for an object as it was listed: under
 /// its name, on the condition that it still bears the stamp the listing
 /// gave it.
@@ -142,8 +169,9 @@ pub trait Store: Send + Sync {
     }
 }
 
-/// Where an XML listing names its objects: the element each object is, and
-/// the elements inside it that hold its name and its stamp. S3 lists
+/// Where an XML listing names its objects: the element each object is, the
+/// elements inside it that hold its name and its stamp, the one that says it
+/// is a folder, and the one that holds the token of the next page. S3 lists
 /// `<Contents>` with `<Key>` and `<ETag>`, Azure Blob `<Blob>` with `<Name>`
 /// and `<Etag>`; the scan is this one (`codec::xml`, a flat scan).
 #[derive(Debug)]
@@ -151,10 +179,23 @@ pub struct Listing {
     pub entry: &'static str,
     pub name: &'static str,
     pub stamp: &'static str,
+    /// The element that says what an entry is, and what it says of a folder;
+    /// `None` where the service lists no folder as an object.
+    pub folder: Option<(&'static str, &'static str)>,
+    pub next: &'static str,
 }
 
 impl Listing {
-    /// Every object `xml` names, each its name with its stamp.
+    /// The page `xml` is: [`Listing::objects`], and the token of the next.
+    ///
+    /// # Errors
+    /// As [`Listing::objects`].
+    pub fn page(&self, xml: &str) -> Result<Page> {
+        Ok((self.objects(xml)?, codec::xml::text(xml, self.next)?))
+    }
+
+    /// Every object `xml` names, each its name with its stamp; a folder,
+    /// which holds no bytes of its own, is none.
     ///
     /// # Errors
     /// Where an entry names no name or no stamp, a text holds an entity XML
@@ -163,13 +204,19 @@ impl Listing {
         codec::xml::elements(xml, self.entry)
             .map(|entry| {
                 let entry = entry?;
+                if let Some((kind, folder)) = self.folder
+                    && codec::xml::content(entry.content(), kind)? == Some(folder)
+                {
+                    return Ok(None);
+                }
                 let named = |name: &str| {
                     codec::xml::text(entry.content(), name)?.ok_or_else(|| {
                         protocol_error(format!("a listed {} without its {name}", self.entry))
                     })
                 };
-                Ok((named(self.name)?, named(self.stamp)?))
+                Ok(Some((named(self.name)?, named(self.stamp)?)))
             })
+            .filter_map(Result::transpose)
             .collect()
     }
 }
@@ -192,6 +239,8 @@ mod tests {
             entry: "Blob",
             name: "Name",
             stamp: "Etag",
+            folder: Some(("ResourceType", "directory")),
+            next: "NextMarker",
         };
         let xml = "<Blobs><Blob><Name>in/a&amp;b</Name><Properties><Etag>0x1</Etag>\
                    </Properties></Blob><Blob><Name>b.edi</Name><Etag>0x2</Etag></Blob></Blobs>";
@@ -210,5 +259,31 @@ mod tests {
             .objects("<Blob><Name>a.edi</Name></Blob>")
             .expect_err("no stamp");
         assert_eq!(error.message, "a listed Blob without its Etag");
+        let foldered = "<Blobs><Blob><Name>old</Name><Properties><Etag>0x1</Etag>\
+                        <ResourceType>directory</ResourceType></Properties></Blob><Blob>\
+                        <Name>old/a</Name><Properties><Etag>0x2</Etag><ResourceType>file\
+                        </ResourceType></Properties></Blob></Blobs>\
+                        <NextMarker>m&amp;1</NextMarker>";
+        let (objects, next) = LISTING.page(foldered).expect("read");
+        assert_eq!(objects, [("old/a".to_string(), "0x2".to_string())]);
+        assert_eq!(next.as_deref(), Some("m&1"));
+    }
+
+    #[test]
+    fn a_listing_is_followed_past_an_empty_page_and_a_token_given_back_is_refused() {
+        let object = |name: &str| (name.to_string(), "1".to_string());
+        let mut asked = Vec::new();
+        let listed = followed(|token| {
+            asked.push(token.map(str::to_string));
+            Ok(match token {
+                None => (vec![object("a")], Some("1".to_string())),
+                Some("1") => (Vec::new(), Some("2".to_string())),
+                Some(_) => (vec![object("b")], Some(String::new())),
+            })
+        });
+        assert_eq!(listed.expect("listed"), [object("a"), object("b")]);
+        assert_eq!(asked, [None, Some("1".to_string()), Some("2".to_string())]);
+        let endless = followed(|_| Ok((vec![object("a")], Some("1".to_string()))));
+        assert!(endless.expect_err("endless").message.contains("never ends"));
     }
 }

@@ -28,11 +28,11 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ::sql::Dialect;
-use xcore::settings::{Applies, Kind, Presence, Setting};
+use xcore::settings::{Applies, Fixed, Kind, Presence, Read, Setting};
 
 use crate::acknowledgement::{Acknowledgement, Verdict};
 use crate::arrived::Arrived;
-use crate::error::Result;
+use crate::error::{Result, TransportError};
 use crate::refused::Refused;
 
 /// The setting that names the statement run on a row's verdict.
@@ -44,10 +44,42 @@ pub const ACCEPT: Setting = Setting {
               query's first column) in place of the dialect's first parameter: a DELETE or \
               UPDATE that consumes the row only after its Stream is Xmip's. A refused row is \
               left, and not received again while its body is unchanged; a row whose cycle \
-              failed is left for the next receive. Nothing runs when left out, and the query \
-              alone decides whether a row is read again.",
+              failed is left for the next receive. Required unless `query_consumes` is true.",
     applies: Applies::Receive,
 };
+
+/// The setting that says the query itself consumes what it reads, and so
+/// that no [`ACCEPT`] is missing.
+pub const QUERY_CONSUMES: Setting = Setting {
+    name: "query_consumes",
+    kind: Kind::Boolean,
+    presence: Presence::Default(Fixed::Boolean(false)),
+    meaning: "The query consumes the rows it reads, as a DELETE that returns them does, so no \
+              `accept` is needed; a row whose receive cycle then fails is lost. A Receive \
+              Location with neither is refused, since it would receive every row again at \
+              every poll.",
+    applies: Applies::Receive,
+};
+
+/// The statement [`ACCEPT`] names among `settings`, none on a Send
+/// Location's.
+///
+/// # Errors
+/// Where a Receive Location names none and does not say that its query
+/// consumes what it reads ([`QUERY_CONSUMES`]).
+pub fn configured(settings: &Read) -> Result<Option<&str>> {
+    let accept = settings.optional_text(ACCEPT.name);
+    // Read with its default on the receive side alone, where it applies.
+    let consumes = settings.optional_boolean(QUERY_CONSUMES.name);
+    if accept.is_none() && consumes == Some(false) {
+        return Err(TransportError::permanent(
+            "a SQL Receive Location names no `accept` statement, and every row its query reads \
+             would be received again at every poll: name the statement that consumes an accepted \
+             row, or set `query_consumes = true` where the query consumes what it reads",
+        ));
+    }
+    Ok(accept)
+}
 
 /// The acknowledgement of the row `name`: `accept`, the name bound in as
 /// `dialect`'s string literal, handed to `run` on `Accepted`; nothing on
@@ -265,7 +297,7 @@ mod tests {
                 &RefusedRows::default(),
                 str::to_string,
                 ToString::to_string,
-                |_| Err(crate::error::TransportError::permanent("refused")),
+                |_| Err(TransportError::permanent("refused")),
                 |_| None,
             )
             .is_err()

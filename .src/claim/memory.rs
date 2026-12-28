@@ -18,6 +18,8 @@ use super::site::{ClaimSite, Listed, Restore};
 struct Held {
     /// Each file: its bytes, and the write that last stamped it.
     files: BTreeMap<String, (Vec<u8>, u64)>,
+    /// The names it lists that are no Unicode text, as far as they read.
+    unreadable: Vec<String>,
     /// Each turn and its holder.
     turns: BTreeMap<String, String>,
     writes: u64,
@@ -96,6 +98,12 @@ impl Memory {
         held.files.insert(name.to_string(), (bytes.to_vec(), stamp));
     }
 
+    /// A file lies here under a name that is no Unicode text, `name` as far
+    /// as it reads (`ClaimSite::passed_over`).
+    pub fn drop_unreadable(&self, name: &str) {
+        self.held().unreadable.push(name.to_string());
+    }
+
     /// The names lying here, turns too.
     #[must_use]
     pub fn names(&self) -> BTreeSet<String> {
@@ -152,6 +160,10 @@ impl Memory {
 
 impl ClaimSite for Memory {
     type Stamp = u64;
+
+    fn passed_over(&self) -> Vec<String> {
+        self.held().unreadable.clone()
+    }
 
     fn listed(&self) -> Result<Vec<Listed<u64>>> {
         // A stalled listing waits with nothing locked, as a far end's

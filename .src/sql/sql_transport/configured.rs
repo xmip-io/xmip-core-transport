@@ -7,6 +7,7 @@ use xcore::settings::{Read, Settings};
 use super::SqlTransport;
 use crate::configured::{Configured, TimeoutKept};
 use crate::error::Result;
+use crate::node::NodeStart;
 use crate::presenting::Presenting;
 use crate::sql::declared::{QUERY, USER};
 use crate::sql::wire::Wire;
@@ -46,10 +47,16 @@ impl<W: Wire> Configured for SqlTransport<W> {
         if let Some(query) = settings.optional_text(QUERY.name) {
             transport = transport.with_query(query);
         }
-        if let Some(statement) = settings.optional_text(accept::ACCEPT.name) {
+        if let Some(statement) = accept::configured(settings)? {
             transport = transport.with_accept(statement);
         }
         Ok(transport)
+    }
+
+    /// The wire's, [`Wire::on_node`].
+    fn on_node(mut self, _node: &NodeStart) -> Result<Self> {
+        self.wire = self.wire.on_node()?;
+        Ok(self)
     }
 
     fn timeout_kept(&mut self) -> Option<&mut dyn TimeoutKept> {

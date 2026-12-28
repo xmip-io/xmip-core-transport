@@ -347,6 +347,10 @@ mod tests {
             crate::Sending::Gathered("a letter is dropped in the mailbox whole")
         }
 
+        fn taking(&self) -> crate::Taking {
+            crate::Taking::Whole("a letter is taken from the mailbox whole")
+        }
+
         /// The letter, kept in the mailbox until it is accepted.
         fn receive_up_to(&self, _most: usize) -> Result<Vec<crate::Arrived>> {
             let Some(bytes) = self.letter.locked().clone() else {

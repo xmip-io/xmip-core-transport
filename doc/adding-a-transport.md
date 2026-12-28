@@ -20,6 +20,7 @@ pub trait Transport {
     fn arrivals(&self) -> Arrivals;                          // told in order, or each alone
     fn waiting(&self) -> Waiting;                            // waits for an arrival, or polled
     fn sending(&self) -> Sending;                            // streams the body, or gathers it
+    fn taking(&self) -> Taking;                              // hands it over as it arrives, or whole
     fn send_from(&self, target: &str, outgoing: Outgoing<'_>) -> Result<()>;
     fn claims(&self) -> Option<&dyn ResourceClaim> { None }  // exactly-once pickup (ADR-0024)
     // provided: receive() is receive_up_to without a bound, send(target, bytes)
@@ -37,8 +38,16 @@ its table — for a later receive. The shared machinery takes the bound for
 you: the file family's claim (`claim::Claiming::take`), an object store's
 listing and claim (`listed::Claims::listed`, over the calls a store
 implements, `listed::Store`), a SQL query's rows (`sql::accept::arrivals`), a
-kept subscription drained (`pool::delivered`). A protocol that hands over
+kept subscription (`Pool::delivered`). A protocol that hands over
 one arrival a receive takes one whatever `most` says.
+
+Declare `Taking::Streamed` with why where an arrival's body is read from the
+far end as the runtime asks, and `Taking::Whole` with why where the receive
+has all of it first — a datagram, a queue's message, a signature checked over
+all of it: a node refuses to start a Receive Location that takes large
+Messages on one that takes them whole. A receive whose own wait ran out finds
+nothing, `transport::turned::waited` where the operating system says so, and
+is asked again at once; any other failure rests the Location's backoff.
 
 `send_from` is how the runtime sends: `outgoing` is the Message as the
 Ledger keeps it, read a chunk at a time, its length known before its first

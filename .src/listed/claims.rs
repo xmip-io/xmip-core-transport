@@ -46,6 +46,7 @@ use crate::claim::{
     Artifact, Claimant, Claimed, Recovering, claim_of, is_turn, may_arrive, turn_of,
 };
 use crate::error::{Result, TransportError};
+use crate::file_name::FILE_NAME;
 use crate::refused::Refused;
 
 use super::hold::Hold;
@@ -108,7 +109,8 @@ impl Claims {
         &self.inner.refused
     }
 
-    /// At most `most` of the objects `store` lists that no claim holds,
+    /// At most `most` of the objects `store` lists, a folder's marker left
+    /// out ([`is_folder`]), that no claim holds,
     /// that this Location does not hold refused as they lie, and that this
     /// node's claim won: each an arrival whose body gets it as listed on
     /// its first read and whose acknowledgement tells its verdict
@@ -133,7 +135,9 @@ impl Claims {
             .collect();
         let found: Vec<Object> = objects
             .iter()
-            .filter(|(name, _)| may_arrive(name) && !held.contains(turn_of(name).as_str()))
+            .filter(|(name, _)| {
+                !is_folder(name) && may_arrive(name) && !held.contains(turn_of(name).as_str())
+            })
             .cloned()
             .collect();
         let found =
@@ -157,7 +161,9 @@ impl Claims {
         Ok(won)
     }
 
-    /// `object`, won at `store` by `claim`, as an arrival.
+    /// `object`, won at `store` by `claim`, as an arrival, observed under
+    /// the name it lies under in its folder: the name a send writes it by
+    /// ([`crate::file_name`]).
     fn arrival(&self, store: &Arc<dyn Store>, object: Object, claim: Object) -> Arrived {
         let origin = store.origin(&object.0);
         let (fetching, (named, as_listed)) = (Arc::clone(store), object.clone());
@@ -166,6 +172,7 @@ impl Claims {
             AsListed::Changed => Err(TransportError::retryable(CHANGED)),
         });
         let (name, stamp) = object.clone();
+        let file = name.rsplit('/').next().unwrap_or_default().to_string();
         let told = Hold::acknowledgement(self.clone(), Arc::clone(store), object, claim);
         let generation = store.unique_generation().then(|| stamp.clone());
         let arrival = Arrived::new(
@@ -173,7 +180,8 @@ impl Claims {
             body,
             self.inner.refused.remembering(name, stamp, told),
         )
-        .detected();
+        .detected()
+        .observing(FILE_NAME, file);
         if let Some(version) = generation {
             arrival.with_record(&["object", &origin, &version])
         } else {
@@ -295,6 +303,12 @@ impl Claims {
     }
 }
 
+/// Whether `name` is a folder's marker: the empty object a console or a tool
+/// writes as `in/` to show a folder that holds nothing yet.
+fn is_folder(name: &str) -> bool {
+    name.ends_with('/')
+}
+
 /// The name `artifact` lies under in `store`: its address past the
 /// store's own origin.
 fn name_in<'a>(store: &dyn Store, artifact: &'a Artifact) -> Result<&'a str> {
@@ -312,7 +326,9 @@ mod tests {
     use super::*;
     use crate::acknowledgement::{Acknowledgement, Refusal, Verdict};
     use crate::claim::MARK;
+    use crate::file_name::{file_name, received_as};
     use crate::node::{NodeLocation, NodeStart};
+    use crate::outgoing::Outgoing;
     use std::assert_matches;
     use std::io::Read;
 
@@ -391,6 +407,21 @@ mod tests {
             "the failed one, not the refused one"
         );
         assert_matches!(store.bytes("c.edi"), Some(_), "still there");
+    }
+
+    #[test]
+    fn an_object_is_relayed_under_its_own_name_and_a_folders_marker_never_arrives() {
+        let store = Memory::holding(&[("in/", b""), ("in/old/a b.edi", b"one")]);
+        let mut arrived = receive(&store, &node(0)).expect("listed");
+        assert_eq!(names(&arrived), ["memory://inbox/in/old/a b.edi"]);
+        let taken = arrived.remove(0).taken().expect("taken");
+        let received = received_as(taken.observation(FILE_NAME));
+        let sent = Outgoing::held(b"one")
+            .carrying(&received)
+            .of_message("message-1");
+        let written = file_name(&sent, None, "", "out").expect("named");
+        assert_eq!(written, "a b.edi");
+        assert_eq!(store.names(), ["in/"], "left as it lies");
     }
 
     #[test]

@@ -155,6 +155,8 @@ struct Ready {
 
 fn nothing_within(timeout: Option<Duration>) -> TransportError {
     let within = timeout.unwrap_or_default().as_millis();
-    TransportError::retryable(format!("nothing arrived within {within} ms"))
-        .at("waiting for a peer")
+    crate::turned::ran_out(
+        TransportError::retryable(format!("nothing arrived within {within} ms"))
+            .at("waiting for a peer"),
+    )
 }
