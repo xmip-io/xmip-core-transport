@@ -157,11 +157,12 @@ impl Listing {
     /// Every object `xml` names, each its name with its stamp.
     ///
     /// # Errors
-    /// Where an entry names no name or no stamp, or a text holds an entity
-    /// XML does not define.
+    /// Where an entry names no name or no stamp, a text holds an entity XML
+    /// does not define, or the listing is broken or cut short.
     pub fn objects(&self, xml: &str) -> Result<Vec<Object>> {
         codec::xml::elements(xml, self.entry)
             .map(|entry| {
+                let entry = entry?;
                 let named = |name: &str| {
                     codec::xml::text(entry.content(), name)?.ok_or_else(|| {
                         protocol_error(format!("a listed {} without its {name}", self.entry))
@@ -201,10 +202,10 @@ mod tests {
                 ("b.edi".to_string(), "0x2".to_string())
             ]
         );
-        assert_eq!(
-            LISTING.objects("<Blob><Name>unclosed").expect("read"),
-            [] as [(String, String); 0]
-        );
+        let short = LISTING
+            .objects("<Blobs><Blob><Name>a.edi</Name><Etag>0x1</Etag></Blob><Blob><Name>b")
+            .expect_err("a listing cut short is not all there is");
+        assert!(short.message.contains("never closed"), "{}", short.message);
         let error = LISTING
             .objects("<Blob><Name>a.edi</Name></Blob>")
             .expect_err("no stamp");
