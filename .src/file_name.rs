@@ -207,7 +207,10 @@ fn patterned(pattern: Option<&str>, message: &str) -> String {
 pub fn received_as(name: Option<&str>) -> context::MessageContext {
     let context = context::MessageContext::new();
     match name {
-        Some(name) => context.with_value(FILE_NAME, xcore::ScalarValue::Text(name.to_string())),
+        Some(name) => context.with_value(
+            FILE_NAME,
+            xcore::ScalarValue::Text(xcore::Word::given(name)),
+        ),
         None => context,
     }
 }

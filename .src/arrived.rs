@@ -224,6 +224,14 @@ impl Arrived {
         self.observing(context::property::FILE_NAME, name)
     }
 
+    /// The same arrival, its extracted payload of the type `media` where the
+    /// headers beside it describe an envelope
+    /// (`context::property::PAYLOAD_TYPE`).
+    #[must_use]
+    pub fn payload(self, media: impl Into<String>) -> Self {
+        self.observing(context::property::PAYLOAD_TYPE, media)
+    }
+
     /// What the transport observed of the sender, in the order observed.
     #[must_use]
     pub fn observed(&self) -> &[(String, String)] {

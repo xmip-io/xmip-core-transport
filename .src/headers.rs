@@ -12,11 +12,8 @@
 //! protocol delivered it: its name as written, its value text, or bytes
 //! where the protocol's value is octets that are not UTF-8.
 
+use context::property::word;
 use xcore::ScalarValue;
-
-/// The type of the extracted payload when the wire headers describe an
-/// envelope. Only the transport sets this observation.
-pub const PAYLOAD_TYPE: &str = "xmip.payload.content-type";
 
 /// One protocol's headers on one arrival, in the order they came.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,12 +38,12 @@ impl Headers {
     pub fn text<N, V>(mut self, fields: impl IntoIterator<Item = (N, V)>) -> Self
     where
         N: Into<String>,
-        V: Into<String>,
+        V: AsRef<str>,
     {
         self.fields.extend(
             fields
                 .into_iter()
-                .map(|(name, value)| (name.into(), ScalarValue::Text(value.into()))),
+                .map(|(name, value)| (name.into(), ScalarValue::Text(word(value.as_ref())))),
         );
         self
     }
@@ -63,7 +60,7 @@ impl Headers {
             (
                 name.into(),
                 match String::from_utf8(value) {
-                    Ok(text) => ScalarValue::Text(text),
+                    Ok(text) => ScalarValue::Text(word(&text)),
                     Err(octets) => ScalarValue::Binary(octets.into_bytes()),
                 },
             )
