@@ -29,11 +29,6 @@ pub struct Presented {
     secured: Secured,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "a `Channel` is non-exhaustive and grows the channel binding a mechanism asks \
-              for: it goes by reference, as authenticate's `Presenter` takes it"
-)]
 impl Presented {
     /// The identity `value`, presenting the secret `secured` names, going
     /// out by each of `by`.

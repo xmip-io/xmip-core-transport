@@ -59,11 +59,15 @@ use xcore::{Clock, SystemClock};
 
 use crate::answer::{Busy, Freed};
 use crate::configured::KeptEnd;
-use crate::deadline::{Deadline, Within};
+use crate::deadline::{Deadline, Held, Within};
 use crate::error::Result;
+#[cfg(feature = "tls")]
+use crate::guard::{Guard, shaking::Shaking};
 use crate::kept::Kept;
 use crate::turned::Turned;
 use wait::Wait;
+#[cfg(feature = "tls")]
+pub(crate) use wait::nothing_within;
 
 /// The most connections kept open at once. One more accepted lets the one
 /// kept longest go, so a crowd of idle peers costs a bounded number of
@@ -127,6 +131,16 @@ struct Connection<C> {
     open: C,
     peer: SocketAddr,
     deadline: Deadline,
+    held: Held,
+}
+
+/// What a listener's callers are answered in TLS by: the node's guard, and
+/// their handshakes in progress.
+#[cfg(feature = "tls")]
+#[derive(Clone, Debug)]
+struct Guarding {
+    guard: Guard,
+    shaking: Shaking,
 }
 
 /// A kept listener and the connections kept open on it.
@@ -141,6 +155,8 @@ pub struct Serving<C> {
     turn: Duration,
     /// What a turn is counted on.
     clock: Arc<dyn Clock>,
+    #[cfg(feature = "tls")]
+    guarding: Option<Guarding>,
 }
 
 impl<C: Open> Serving<C> {
@@ -155,7 +171,27 @@ impl<C: Open> Serving<C> {
             turned: Mutex::new(Turned::new()),
             turn: TURN,
             clock: Arc::new(SystemClock),
+            #[cfg(feature = "tls")]
+            guarding: None,
         }
+    }
+
+    /// Every caller answered in TLS by `guard` before its first turn, its
+    /// handshake on a thread of its own (`crate::guard::shaking`); one whose
+    /// handshake does not finish is turned away.
+    #[cfg(feature = "tls")]
+    pub fn guard_by(&mut self, guard: Guard) {
+        self.guarding = Some(Guarding {
+            guard,
+            shaking: Shaking::default(),
+        });
+    }
+
+    /// Whether its callers are answered in TLS.
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub const fn guarded(&self) -> bool {
+        self.guarding.is_some()
     }
 
     /// Each caller's turn counted on `clock`, the node's: what a
@@ -263,11 +299,13 @@ impl<C: Open> Serving<C> {
         // its turn, as the runtime asks one at a time.
         let mut open = self.open.locked();
         let waiting = Wait::new(listener, freed, &self.turned, &self.clock, timeout);
+        #[cfg(feature = "tls")]
+        let waiting = waiting.guarded_by(self.guarding.as_ref());
         loop {
             // What is already read goes first: no socket will say so.
             let Some(at) = open
                 .iter()
-                .position(|c| !owing(&c.open) && c.open.waiting())
+                .position(|c| !owing(&c.open) && (c.held.content() || c.open.waiting()))
                 .map_or_else(|| waiting.spoken(&mut open, &mut opened), |at| Ok(Some(at)))?
             else {
                 continue;
@@ -317,7 +355,13 @@ impl<C: Open> Default for Serving<C> {
 /// turns are as long, on the same Clock.
 impl<C: Open> Clone for Serving<C> {
     fn clone(&self) -> Self {
-        Self::new().turning_within(self.turn).timed_by(&self.clock)
+        let made = Self::new().turning_within(self.turn).timed_by(&self.clock);
+        #[cfg(feature = "tls")]
+        let made = Self {
+            guarding: self.guarding.clone(),
+            ..made
+        };
+        made
     }
 }
 

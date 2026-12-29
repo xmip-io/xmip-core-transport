@@ -55,7 +55,7 @@ pub use presented::{By, Presented};
 #[must_use]
 pub fn channel_to(server: &str, protected: bool) -> Channel {
     let host = net::authority::host_of(server);
-    Channel::protected_if(protected).to_this_machine_if(net::authority::names_loopback(host))
+    Channel::protected_if(protected).on_this_machine_if(net::authority::names_loopback(host))
 }
 
 /// Whose the identities a Location presents are.
@@ -263,11 +263,6 @@ pub fn presented(presenting: Option<&Presenting>, kept: &str, technology: &str) 
 ///
 /// What [`Secured::as_kind`] refuses for a password, what the presenter
 /// refuses ([`Presented::said`]), and permanent where it says no UTF-8.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "a `Channel` grows the channel binding a mechanism asks for: by reference, as \
-              `Presented::said` takes it"
-)]
 pub fn logged_in(
     login: &Login,
     presenting: Option<&Presenting>,
@@ -296,11 +291,6 @@ pub fn logged_in(
 ///
 /// As [`Presented::said_text`]; and permanent where a Party's or Xmip's
 /// own identity goes out in no form of `frame`: never sent as nothing.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "a `Channel` grows the channel binding a mechanism asks for: by reference, as \
-              `Presented::said` takes it"
-)]
 pub fn said_in(
     presenting: Option<&Presenting>,
     frame: Frame,

@@ -16,18 +16,25 @@
 //! second records what the transport proved (ADR-0033, amendment
 //! 2026-09-18).
 //!
-//! **The handshake is read under its own bound.** A Location's own wait —
-//! how long a receive waits on a read — bounds the content; the handshake
-//! is the guard's, and a client whose handshake messages come a little
-//! apart is not cut off by a wait meant for content. Each handshake read
-//! waits at most [`HANDSHAKE`], or what the node's `[tuning]
-//! receive_handshake` says, and the Location's wait is put back before a
-//! byte of content is read (the millisecond rule: a longer receive wait is
-//! never the fix).
+//! **The handshake is bounded in all, by its own bound.** A Location's own
+//! wait — how long a receive waits on a read — bounds the content; the
+//! handshake is the guard's, and a client whose handshake messages come a
+//! little apart is not cut off by a wait meant for content. The whole of it
+//! takes at most [`HANDSHAKE`], or what the node's `[tuning]
+//! receive_handshake` says, however its bytes come (`tls::bounded`), and the
+//! Location's wait is put back before a byte of content is read (the
+//! millisecond rule: a longer receive wait is never the fix).
+//!
+//! **No caller's handshake holds another.** A listener answers each on a
+//! thread of its own ([`shaking`]).
+
+pub mod shaking;
 
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
+
+use net::reads::Reads;
 
 use context::property::{
     TLS_HANDSHAKE_VERIFIED, TLS_PEER_FINGERPRINT, TLS_PEER_ISSUER, TLS_PEER_SUBJECT,
@@ -36,7 +43,7 @@ use context::property::{
 
 use crate::error::{Result, TransportError, classify};
 
-/// The most each read of a handshake waits on the client, where the node's
+/// The most a handshake takes in all, where the node's
 /// `[tuning] receive_handshake` does not say: five seconds, as long as a
 /// node's Event link waits on its peer's handshake — the assistant's
 /// drafting, 2026-10-20, for the owner to overrule.
@@ -46,14 +53,14 @@ pub const HANDSHAKE: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug)]
 pub struct Guard {
     config: Arc<tls::ServerConfig>,
-    /// The most each handshake read waits on the client.
+    /// The most a handshake takes in all.
     handshake: Duration,
 }
 
 impl Guard {
     /// Guard by `config`: a server configuration presenting the node's
-    /// `receive` certificate, verifying clients where it was built to. Its
-    /// handshake reads wait [`HANDSHAKE`].
+    /// `receive` certificate, verifying clients where it was built to. A
+    /// handshake takes at most [`HANDSHAKE`].
     #[must_use]
     pub const fn new(config: Arc<tls::ServerConfig>) -> Self {
         Self {
@@ -62,17 +69,29 @@ impl Guard {
         }
     }
 
-    /// Each handshake read waiting at most `handshake` on the client.
+    /// Each handshake taking at most `handshake` in all.
     #[must_use]
     pub const fn handshaking_within(mut self, handshake: Duration) -> Self {
         self.handshake = handshake;
         self
     }
 
-    /// The most each handshake read waits on the client.
+    /// The most a handshake takes in all.
     #[must_use]
     pub const fn handshake(&self) -> Duration {
         self.handshake
+    }
+
+    /// Agreeing the first of `protocols` a client offers (ALPN, RFC 7301):
+    /// what a technology whose protocol TLS agrees — HTTP — says of the
+    /// guard it was handed.
+    #[must_use]
+    pub fn agreeing(&self, protocols: &[&[u8]]) -> Self {
+        let config = tls::ServerConfig::clone(&self.config);
+        Self {
+            config: Arc::new(tls::alpn::selecting(config, protocols)),
+            handshake: self.handshake,
+        }
     }
 
     /// Answer `tcp` in TLS and finish its handshake before a byte of
@@ -89,18 +108,22 @@ impl Guard {
     /// anchors do not take, one that is not TLS, or one that stopped. Each
     /// is that client's alone, so a Location goes on to the next: the
     /// failure is retryable.
-    pub fn answer(&self, tcp: TcpStream) -> Result<(tls::GuardedServer, Vec<(String, String)>)> {
+    pub fn answer(&self, tcp: TcpStream) -> Result<shaking::Shaken> {
+        let reads = Reads::of(&tcp).map_err(|e| classify("holding the connection", &e))?;
+        self.answer_within(tcp, &reads)
+    }
+
+    /// [`Guard::answer`], the handshake read through `reads`, `tcp`'s own,
+    /// which whoever holds their cut ends.
+    fn answer_within(&self, tcp: TcpStream, reads: &Reads) -> Result<shaking::Shaken> {
         let read = tcp
             .read_timeout()
             .map_err(|e| classify("reading the wait", &e))?;
         let write = tcp
             .write_timeout()
             .map_err(|e| classify("reading the wait", &e))?;
-        let bound = Some(self.handshake);
-        tcp.set_read_timeout(bound)
-            .and_then(|()| tcp.set_write_timeout(bound))
-            .map_err(|e| classify("bounding the handshake", &e))?;
-        let (guarded, peer) = tls::peer::answered(tcp, Arc::clone(&self.config))
+        let config = Arc::clone(&self.config);
+        let (guarded, peer) = tls::peer::answered(tcp, config, self.handshake, reads)
             .map_err(|refused| TransportError::retryable(refused.message))?;
         guarded
             .sock

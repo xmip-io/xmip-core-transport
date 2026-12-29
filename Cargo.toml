@@ -108,5 +108,8 @@ net = { workspace = true, features = ["test-support"] }
 # A round's spread and spin (`xcore::latency`), which latency.rs measures
 # its plain wake with.
 xcore = { workspace = true, features = ["test-support"] }
+# A certificate a guard presents and a client trusts (`tls::fixture`), which
+# the tests of a guarded listener shake hands with.
+tls = { workspace = true, features = ["test-support"] }
 # A test's own temporary folder (`file::temporary`); for the tests only.
 file = { workspace = true, features = ["test-support"] }

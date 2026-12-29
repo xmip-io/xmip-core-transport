@@ -25,9 +25,17 @@
 //! The cost is one `setsockopt` for each read whose wait the turn shortens
 //! — none where the Location's own wait ends a read before the turn would —
 //! and one to put the Location's wait back once it was shortened.
+//!
+//! A connection whose TLS the node's guard terminated is a [`Within`] too:
+//! its session is read through the same turn, every read of its socket
+//! bounded by it, and its content is what the technology reads.
+
+#[cfg(feature = "tls")]
+mod guarded;
 
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -46,8 +54,37 @@ static SYSTEM: LazyLock<Arc<dyn Clock>> = LazyLock::new(|| Arc::new(SystemClock)
 /// wait gives it, and as its socket says between turns.
 #[derive(Debug)]
 pub struct Within {
+    line: Line,
+    /// What its handshake proved of the client, under the names the
+    /// identity gates read: nothing for a connection in the clear.
+    proved: Vec<(String, String)>,
+    held: Held,
+}
+
+/// What a connection's content is read from.
+#[derive(Debug)]
+enum Line {
+    Clear(Timed),
+    #[cfg(feature = "tls")]
+    Guarded(Box<guarded::Guarded>),
+}
+
+/// The socket, each read of it within the turn.
+#[derive(Debug)]
+struct Timed {
     stream: TcpStream,
     deadline: Deadline,
+}
+
+/// Whether a connection's session holds content its socket's readiness
+/// cannot say is there: read by the serving wait before it waits.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Held(Arc<AtomicBool>);
+
+impl Held {
+    pub(crate) fn content(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 /// When the turn a connection is in ends: given by the serving wait before
@@ -110,6 +147,107 @@ impl Within {
     /// every connection it accepts, with the Clock it was handed.
     pub(crate) fn timed_by(stream: TcpStream, clock: &Arc<dyn Clock>) -> Self {
         Self {
+            line: Line::Clear(Timed::by(stream, clock)),
+            proved: Vec::new(),
+            held: Held::default(),
+        }
+    }
+
+    /// The connection `guarded`, whose handshake `proved` who its client
+    /// is, as [`Within::timed_by`] reads one in the clear.
+    #[cfg(feature = "tls")]
+    pub(crate) fn guarded(
+        guarded: tls::GuardedServer,
+        proved: Vec<(String, String)>,
+        clock: &Arc<dyn Clock>,
+    ) -> Self {
+        let held = Held::default();
+        let session =
+            guarded::Guarded::new(guarded, |tcp| Timed::by(tcp, clock), Arc::clone(&held.0));
+        Self {
+            line: Line::Guarded(Box::new(session)),
+            proved,
+            held,
+        }
+    }
+
+    fn timed(&self) -> &Timed {
+        match &self.line {
+            Line::Clear(timed) => timed,
+            #[cfg(feature = "tls")]
+            Line::Guarded(guarded) => guarded.timed(),
+        }
+    }
+
+    /// What its handshake proved of the client, under the names the identity
+    /// gates read (`context::property`): nothing in the clear.
+    #[must_use]
+    pub fn proved(&self) -> &[(String, String)] {
+        &self.proved
+    }
+
+    /// Whether its session holds content no readiness says is there.
+    pub(crate) fn held(&self) -> Held {
+        self.held.clone()
+    }
+
+    /// The socket: its readiness, its peer, a clone an answer is written on.
+    #[must_use]
+    pub fn socket(&self) -> &TcpStream {
+        &self.timed().stream
+    }
+
+    /// The deadline its serving wait gives it.
+    pub(crate) fn deadline(&self) -> &Deadline {
+        &self.timed().deadline
+    }
+
+    /// The Clock its turns are counted on, its serving wait's: what a
+    /// protocol on the connection counts its own spans on — HTTP/2's frames
+    /// in a span.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.deadline().clock
+    }
+
+    /// This connection as a buffered reader, read within its turn, and a
+    /// writer on a clone of its socket, as `socket::split` splits one.
+    ///
+    /// # Errors
+    /// Where the socket could not be cloned, or the connection is guarded:
+    /// what is written past its session would go in the clear.
+    pub fn split(self) -> Result<(BufReader<Self>, TcpStream)> {
+        #[cfg(feature = "tls")]
+        if matches!(self.line, Line::Guarded(_)) {
+            return Err(crate::TransportError::permanent(
+                "a guarded connection is written through its session alone",
+            ));
+        }
+        let writer = self
+            .socket()
+            .try_clone()
+            .map_err(|e| classify("cloning the connection", &e))?;
+        Ok((BufReader::new(self), writer))
+    }
+
+    /// Whether the caller said anything, what it said left there, waited for
+    /// within the turn as any read is: false where it closed without a word.
+    ///
+    /// # Errors
+    /// As a read: the turn passed, or the socket failed.
+    pub fn spoken(&mut self) -> io::Result<bool> {
+        match &mut self.line {
+            Line::Clear(timed) => timed.spoken(),
+            #[cfg(feature = "tls")]
+            Line::Guarded(guarded) => guarded.spoken(),
+        }
+    }
+}
+
+impl Timed {
+    /// `stream`, its turns counted on `clock`.
+    fn by(stream: TcpStream, clock: &Arc<dyn Clock>) -> Self {
+        Self {
             stream,
             deadline: Deadline {
                 turning: Arc::default(),
@@ -118,46 +256,10 @@ impl Within {
         }
     }
 
-    /// The socket: its readiness, its peer, a clone an answer is written on.
-    #[must_use]
-    pub const fn socket(&self) -> &TcpStream {
-        &self.stream
-    }
-
-    /// The deadline its serving wait gives it.
-    pub(crate) const fn deadline(&self) -> &Deadline {
-        &self.deadline
-    }
-
-    /// The Clock its turns are counted on, its serving wait's: what a
-    /// protocol on the connection counts its own spans on — HTTP/2's frames
-    /// in a span.
-    #[must_use]
-    pub const fn clock(&self) -> &Arc<dyn Clock> {
-        &self.deadline.clock
-    }
-
-    /// This connection as a buffered reader, read within its turn, and a
-    /// writer on a clone of its socket, as `socket::split` splits one.
-    ///
-    /// # Errors
-    /// Where the socket could not be cloned.
-    pub fn split(self) -> Result<(BufReader<Self>, TcpStream)> {
-        let writer = self
-            .stream
-            .try_clone()
-            .map_err(|e| classify("cloning the connection", &e))?;
-        Ok((BufReader::new(self), writer))
-    }
-
-    /// What waits on the connection, left there, read within the turn as
-    /// any read is.
-    ///
-    /// # Errors
-    /// As a read: the turn passed, or the socket failed.
-    pub fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
+    fn spoken(&self) -> io::Result<bool> {
         self.bounded()?;
-        self.stream.peek(buffer).map_err(|e| self.past(e))
+        let peeked = self.stream.peek(&mut [0u8; 1]).map_err(|e| self.past(e))?;
+        Ok(peeked > 0)
     }
 
     /// The socket's next read given what it may wait: what is left of the
@@ -220,20 +322,48 @@ fn passed(span: Duration) -> io::Error {
     )
 }
 
-impl Read for Within {
+impl Read for Timed {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.bounded()?;
         self.stream.read(buffer).map_err(|e| self.past(e))
     }
 }
 
-impl Write for Within {
+impl Write for Timed {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.stream.write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+impl Read for Within {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match &mut self.line {
+            Line::Clear(timed) => timed.read(buffer),
+            #[cfg(feature = "tls")]
+            Line::Guarded(guarded) => guarded.read(buffer),
+        }
+    }
+}
+
+impl Write for Within {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        match &mut self.line {
+            Line::Clear(timed) => timed.write(buffer),
+            #[cfg(feature = "tls")]
+            Line::Guarded(guarded) => guarded.write(buffer),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match &mut self.line {
+            Line::Clear(timed) => timed.flush(),
+            #[cfg(feature = "tls")]
+            Line::Guarded(guarded) => guarded.flush(),
+        }
     }
 }
 
@@ -261,7 +391,8 @@ mod tests {
         let clock = Arc::new(Stepped::default());
         let handed: Arc<dyn Clock> = Arc::clone(&clock) as Arc<dyn Clock>;
         let (within, mut peer) = connected(WAIT);
-        let mut within = Within::timed_by(within.stream, &handed);
+        let mut within =
+            Within::timed_by(within.socket().try_clone().expect("its socket"), &handed);
         within.deadline().begin(Duration::from_secs(60), WAIT);
         peer.write_all(b"xy").expect("sent");
         clock.pass(Duration::from_secs(59));
@@ -306,11 +437,14 @@ mod tests {
     fn a_read_that_waited_out_its_turn_ends_the_turn_though_the_socket_woke_early() {
         let (within, _peer) = connected(WAIT);
         within.deadline().begin(Duration::from_secs(1), WAIT);
-        within.bounded().expect("a second of the turn is left");
+        within
+            .timed()
+            .bounded()
+            .expect("a second of the turn is left");
         // The socket's wait ends, as Windows' may, before the turn's clock.
-        let cut = within.past(io::Error::from(ErrorKind::TimedOut));
+        let cut = within.timed().past(io::Error::from(ErrorKind::TimedOut));
         assert!(cut.to_string().contains("turn"), "{cut}");
-        let again = within.bounded().expect_err("the turn passed");
+        let again = within.timed().bounded().expect_err("the turn passed");
         assert_eq!(again.kind(), ErrorKind::TimedOut, "{again}");
     }
 
@@ -323,7 +457,7 @@ mod tests {
         let mut buffer = [0u8; 8];
         assert_eq!(within.read(&mut buffer).expect("read"), 1);
         assert_eq!(within.socket().read_timeout().expect("its wait"), wait);
-        assert!(!within.deadline.turning.locked().shortened);
+        assert!(!within.deadline().turning.locked().shortened);
     }
 
     #[test]
@@ -332,7 +466,7 @@ mod tests {
         within.deadline().begin(Duration::from_secs(60), None);
         peer.write_all(b"xy").expect("sent");
         let mut buffer = [0u8; 1];
-        assert_eq!(within.peek(&mut buffer).expect("peeked"), 1);
+        assert!(within.spoken().expect("peeked"));
         assert_eq!(within.read(&mut buffer).expect("read"), 1);
         let given = within.socket().read_timeout().expect("its wait");
         assert!(given.is_some_and(|given| given <= Duration::from_secs(60)));

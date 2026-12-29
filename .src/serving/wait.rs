@@ -3,7 +3,7 @@
 //! listener's new peer accepted and kept, and the first kept connection
 //! that spoke handed back for its turn.
 
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,9 @@ pub(super) struct Wait<'a> {
     clock: &'a Arc<dyn Clock>,
     deadline: Option<Instant>,
     timeout: Option<Duration>,
+    /// What the listener's callers are answered in TLS by, where they are.
+    #[cfg(feature = "tls")]
+    guarding: Option<&'a super::Guarding>,
 }
 
 impl<'a> Wait<'a> {
@@ -49,7 +52,16 @@ impl<'a> Wait<'a> {
             // A timeout past what the clock holds waits as long as it takes.
             deadline: timeout.and_then(|timeout| Instant::now().checked_add(timeout)),
             timeout,
+            #[cfg(feature = "tls")]
+            guarding: None,
         }
+    }
+
+    /// Each new peer answered by `guarding` before it is kept.
+    #[cfg(feature = "tls")]
+    pub(super) const fn guarded_by(mut self, guarding: Option<&'a super::Guarding>) -> Self {
+        self.guarding = guarding;
+        self
     }
 
     /// Wait until the deadline for the listener or an open connection: the
@@ -79,32 +91,63 @@ impl<'a> Wait<'a> {
         let mut spoke = ready.open.iter().position(|spoke| *spoke);
         if ready.listener {
             let nobody = socket::NOTHING_CONNECTED;
-            let (mut stream, peer) = socket::accept_within(self.listener, self.timeout, nobody)?;
-            // The far end the connection is for, where a trusted proxy in
-            // front says so (`net::fronted`; ADR-0079).
-            let made = socket::accepted(&stream, self.timeout)
-                .and_then(|()| Ok(net::fronted(&mut stream, peer)?))
-                .and_then(|fronted| {
-                    let within = Within::timed_by(stream, self.clock);
-                    let deadline = within.deadline().clone();
-                    opened(within, fronted).map(|made| (made, deadline, fronted))
-                });
-            match made {
-                Ok((made, deadline, peer)) => {
-                    if open.len() == MOST_KEPT {
-                        open.remove(0);
-                        spoke = spoke.and_then(|at| at.checked_sub(1));
-                    }
-                    open.push(Connection {
-                        open: made,
-                        peer,
-                        deadline,
-                    });
-                }
-                Err(why) => self.turned.locked().away(peer, why),
-            }
+            let accepted = socket::accept_within(self.listener, self.timeout, nobody)?;
+            self.accepted(accepted, (open, &mut spoke), opened);
+        }
+        #[cfg(feature = "tls")]
+        for (peer, shaken) in self.guarding.map_or_default(|by| by.shaking.finished()) {
+            let made = shaken.and_then(|(guarded, proved)| {
+                kept(Within::guarded(guarded, proved, self.clock), peer, opened)
+            });
+            self.keep(peer, made, (open, &mut spoke));
         }
         Ok(spoke)
+    }
+
+    /// A peer just accepted: kept once it is opened, or, where the listener
+    /// is guarded, its handshake begun, which is kept once it finished.
+    fn accepted<C: Open>(
+        &self,
+        (mut stream, peer): (TcpStream, SocketAddr),
+        into: (&mut Vec<Connection<C>>, &mut Option<usize>),
+        opened: &mut impl FnMut(Within, SocketAddr) -> Result<C>,
+    ) {
+        #[cfg(feature = "tls")]
+        if let Some(by) = self.guarding {
+            let begun = by
+                .shaking
+                .begin(&by.guard, (stream, peer), self.timeout, self.freed);
+            if let Err(why) = begun {
+                self.turned.locked().away(peer, why);
+            }
+            return;
+        }
+        // The far end the connection is for, where a trusted proxy in
+        // front says so (`net::fronted`; ADR-0079).
+        let made = socket::accepted(&stream, self.timeout)
+            .and_then(|()| Ok(net::fronted(&mut stream, peer)?))
+            .and_then(|fronted| kept(Within::timed_by(stream, self.clock), fronted, opened));
+        self.keep(peer, made, into);
+    }
+
+    /// `made` kept, the one quiet longest let go where too many are; one
+    /// that could not be made is `peer` turned away.
+    fn keep<C>(
+        &self,
+        peer: SocketAddr,
+        made: Result<Connection<C>>,
+        (open, spoke): (&mut Vec<Connection<C>>, &mut Option<usize>),
+    ) {
+        match made {
+            Ok(made) => {
+                if open.len() == MOST_KEPT {
+                    open.remove(0);
+                    *spoke = spoke.and_then(|at| at.checked_sub(1));
+                }
+                open.push(made);
+            }
+            Err(why) => self.turned.locked().away(peer, why),
+        }
     }
 
     /// Which of the listener, the freed connections' word and the open
@@ -146,6 +189,22 @@ impl<'a> Wait<'a> {
     }
 }
 
+/// `within`, from `peer`, opened by its technology, its deadline and what its
+/// session holds kept beside it.
+fn kept<C>(
+    within: Within,
+    peer: SocketAddr,
+    opened: &mut impl FnMut(Within, SocketAddr) -> Result<C>,
+) -> Result<Connection<C>> {
+    let (deadline, held) = (within.deadline().clone(), within.held());
+    opened(within, peer).map(|open| Connection {
+        open,
+        peer,
+        deadline,
+        held,
+    })
+}
+
 /// What one wait found ready.
 struct Ready {
     listener: bool,
@@ -153,7 +212,7 @@ struct Ready {
     open: Vec<bool>,
 }
 
-fn nothing_within(timeout: Option<Duration>) -> TransportError {
+pub(crate) fn nothing_within(timeout: Option<Duration>) -> TransportError {
     let within = timeout.unwrap_or_default().as_millis();
     crate::turned::ran_out(
         TransportError::retryable(format!("nothing arrived within {within} ms"))
