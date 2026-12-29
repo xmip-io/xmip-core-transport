@@ -5,7 +5,7 @@
 //! a Kafka record's headers, NATS headers, a Pub/Sub message's attributes:
 //! every technology whose protocol carries named values beside the payload
 //! hands them with its [`crate::Arrived`] through this, and writes nothing
-//! into a context. The runtime writes them into the Message Context at
+//! into a context. The runtime propagates them to the Xmip Stream at
 //! arrival, each as `<protocol>.header.<name>` through
 //! `context::property::header`, case folded where the protocol folds it
 //! (ADR-0046, amendment 2026-09-25, later). A header is handed as the

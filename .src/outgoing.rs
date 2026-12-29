@@ -33,7 +33,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::io::{self, Read, Write};
 
-use context::MessageContext;
+use context::Context;
 
 use crate::error::{Result, TransportError, classify};
 use reader::{fill, unread};
@@ -74,7 +74,7 @@ pub struct Outgoing<'a> {
     /// sender's to make.
     still: Option<&'a dyn Fn() -> bool>,
     /// The Message's context, where the sender is the runtime.
-    context: Option<&'a MessageContext>,
+    context: Option<&'a Context>,
     /// The Message's identifier, where the sender is the runtime.
     message: Option<&'a str>,
     /// Waited on before the far end may see the Message: until it is
@@ -138,7 +138,7 @@ impl<'a> Outgoing<'a> {
     /// send, so a technology that names what it writes reads the name the
     /// Message carries.
     #[must_use]
-    pub const fn carrying(mut self, context: &'a MessageContext) -> Self {
+    pub const fn carrying(mut self, context: &'a Context) -> Self {
         self.context = Some(context);
         self
     }
@@ -146,7 +146,7 @@ impl<'a> Outgoing<'a> {
     /// The Message's context, where the sender handed one: the runtime
     /// always does, a test or a tool sending held bytes does not.
     #[must_use]
-    pub const fn context(&self) -> Option<&'a MessageContext> {
+    pub const fn context(&self) -> Option<&'a Context> {
         self.context
     }
 

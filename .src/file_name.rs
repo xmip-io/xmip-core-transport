@@ -190,6 +190,17 @@ fn elsewhere_on_windows(name: &str) -> bool {
     device || port || name.ends_with(['.', ' '])
 }
 
+/// The folder the file `name` was taken from, where `origin`, the address it
+/// came from, ends in it: `/in/orders` of `sftp://host/in/orders/a.edi`, and
+/// `C:/in` of `file:///C:/in/a.edi`.
+pub(crate) fn folder<'a>(origin: &'a str, name: &str) -> Option<&'a str> {
+    let place = origin.strip_suffix(name)?.strip_suffix('/')?;
+    let at = place.find("://").and_then(|at| at.checked_add(3))?;
+    let rest = place.get(at..)?;
+    let path = rest.find('/').and_then(|at| rest.get(at..));
+    Some(net::uri::file_text_of(path.unwrap_or("/")))
+}
+
 /// The name `pattern` gives the Message `message`, or the identifier itself
 /// where there is none.
 fn patterned(pattern: Option<&str>, message: &str) -> String {
@@ -204,8 +215,8 @@ fn patterned(pattern: Option<&str>, message: &str) -> String {
 /// technology's tests send a Message by.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
-pub fn received_as(name: Option<&str>) -> context::MessageContext {
-    let context = context::MessageContext::new();
+pub fn received_as(name: Option<&str>) -> context::Context {
+    let context = context::Context::new();
     match name {
         Some(name) => context.with_value(
             FILE_NAME,
@@ -223,6 +234,23 @@ mod tests {
     use xcore::settings::given;
 
     const ID: &str = "0199f0a1-7c2e-7000-8000-000000000001";
+
+    #[test]
+    fn a_folder_is_read_off_the_address_a_file_came_from() {
+        for (origin, name, found) in [
+            (
+                "sftp://host:22/in/orders/a.edi",
+                "a.edi",
+                Some("/in/orders"),
+            ),
+            ("file:///C:/in/a.edi", "a.edi", Some("C:/in")),
+            ("file:///in/a.edi", "a.edi", Some("/in")),
+            ("ftp://host/a.edi", "a.edi", Some("/")),
+            ("imaps://host/INBOX/7", "a.edi", None),
+        ] {
+            assert_eq!(folder(origin, name), found, "{origin}");
+        }
+    }
 
     #[test]
     fn the_received_name_goes_first_then_the_pattern_then_the_identifier() {

@@ -331,7 +331,7 @@ impl<W: Wire> Transport for SqlTransport<W> {
             Ok((rows, W::session_dialect(client).unwrap_or_else(W::dialect)))
         })?;
         let shared = Arc::new(self.clone());
-        accept::arrivals(
+        let rows = accept::arrivals(
             rows,
             most,
             &self.refused,
@@ -344,7 +344,9 @@ impl<W: Wire> Transport for SqlTransport<W> {
                     .as_ref()
                     .map(|_| Self::acknowledgement(&shared, dialect, name))
             },
-        )
+        )?;
+        let from = |row: Arrived| row.database(Some(&self.server), self.database.as_str());
+        Ok(rows.into_iter().map(from).collect())
     }
 
     fn sending(&self) -> Sending {
@@ -529,6 +531,16 @@ mod tests {
         let mut arrived = near.receive().expect("rows");
         assert_eq!(arrived.len(), 4);
         assert_eq!(arrived[0].origin_uri, "memory://db:1/orders?row=41");
+        let observed: Vec<_> = arrived[0]
+            .observed()
+            .iter()
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(
+            observed,
+            ["41", "orders", "db:1"],
+            "row, database and server"
+        );
         assert_eq!(arrived[3].origin_uri, "memory://db:1/orders?row=3");
         assert_eq!(arrived.remove(0).taken().expect("accepted").bytes, b"ok");
         arrived

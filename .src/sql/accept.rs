@@ -159,7 +159,8 @@ pub fn arrivals<V>(
             None => told,
         };
         let name = named.unwrap_or_else(|| index.to_string());
-        arrived.push(Arrived::whole(origin(&name), body, told).detected());
+        let row = Arrived::whole(origin(&name), body, told).detected();
+        arrived.push(row.row(name));
     }
     Ok(arrived)
 }
@@ -275,6 +276,10 @@ mod tests {
             },
         )
         .expect("rows");
+        assert_eq!(
+            arrived[0].observed(),
+            [(context::property::SQL_ROW.to_string(), "41".to_string())]
+        );
         // A row set back to its first status is a new arrival, so no name a
         // table may use again is a durable record.
         assert!(arrived.iter().all(|row| row.source_record().is_none()));

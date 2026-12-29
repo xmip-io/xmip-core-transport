@@ -29,7 +29,7 @@
 //!   arrival_identity.rs what an arrival observed of its sender, under context's names,
 //!                       or why it has nothing beyond its origin; held by every round
 //!   headers.rs          what a protocol delivered beside the bytes, under its word,
-//!                       for the runtime to write into the Message Context
+//!                       for the runtime to propagate to the Xmip Stream
 //!   arrivals.rs         whether a technology's arrivals are told in order or each
 //!                       on its own, and why
 //!   waiting.rs          whether a technology's receive waits for what arrives or

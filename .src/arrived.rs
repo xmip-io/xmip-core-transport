@@ -51,8 +51,8 @@ impl From<[u8; 32]> for Record {
 /// datagram, a frame — gives a reader over it ([`Arrived::whole`]).
 ///
 /// **Headers travel beside the body** ([`Arrived::with_headers`]): what
-/// the protocol delivered with it, handed as it came; the runtime writes
-/// them into the Message Context (ADR-0046, amendment 2026-09-25, later).
+/// the protocol delivered with it, handed as it came; the runtime propagates
+/// them to the Xmip Stream (ADR-0003, amendment 2026-12-29).
 ///
 /// **What the transport observed of its sender travels beside it**
 /// ([`Arrived::observing`], [`Arrived::observing_peer`]): the socket peer, a TLS
@@ -218,10 +218,35 @@ impl Arrived {
     }
 
     /// The same arrival, having observed the name it was dropped under, which
-    /// a file family's send writes it by (`crate::file_name`).
+    /// a file family's send writes it by (`crate::file_name`), and the folder
+    /// it was dropped in, read off where it came from. One that lay in no
+    /// folder, a mail's attachment, says none.
     #[must_use]
     pub fn named(self, name: impl Into<String>) -> Self {
-        self.observing(context::property::FILE_NAME, name)
+        let name = name.into();
+        let folder = crate::file_name::folder(&self.origin_uri, &name).map(str::to_string);
+        let named = self.observing(context::property::FILE_NAME, name);
+        match folder {
+            Some(folder) => named.observing(context::property::FILE_FOLDER, folder),
+            None => named,
+        }
+    }
+
+    /// The same arrival, having observed the row it is, by its name.
+    #[must_use]
+    pub fn row(self, name: impl Into<String>) -> Self {
+        self.observing(context::property::SQL_ROW, name)
+    }
+
+    /// The same arrival, having observed the database it was read from, and
+    /// the server that has it where one does.
+    #[must_use]
+    pub fn database(self, server: Option<&str>, name: impl Into<String>) -> Self {
+        let named = self.observing(context::property::SQL_DATABASE, name);
+        match server {
+            Some(server) => named.observing(context::property::SQL_SERVER, server),
+            None => named,
+        }
     }
 
     /// The same arrival, its extracted payload of the type `media` where the
@@ -503,8 +528,9 @@ mod tests {
 
     #[test]
     fn an_arrival_carries_its_headers_until_they_are_taken() {
-        let mut arrived = Arrived::whole("http://peer/in", b"{}".to_vec(), told().1)
-            .with_headers(Headers::of("http").text([("Content-Type", "application/json")]));
+        let mut arrived = Arrived::whole("http://peer/in", b"{}".to_vec(), told().1).with_headers(
+            Headers::of("http").text([(codec::header::CONTENT_TYPE, codec::mime::JSON)]),
+        );
         assert_eq!(arrived.headers().protocol(), "http");
         let headers = arrived.take_headers();
         assert_eq!(headers.fields().len(), 1);

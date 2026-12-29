@@ -46,7 +46,6 @@ use crate::claim::{
     Artifact, Claimant, Claimed, Recovering, claim_of, is_turn, may_arrive, turn_of,
 };
 use crate::error::{Result, TransportError};
-use crate::file_name::FILE_NAME;
 use crate::refused::Refused;
 
 use super::hold::Hold;
@@ -181,7 +180,7 @@ impl Claims {
             self.inner.refused.remembering(name, stamp, told),
         )
         .detected()
-        .observing(FILE_NAME, file);
+        .named(file);
         if let Some(version) = generation {
             arrival.with_record(&["object", &origin, &version])
         } else {
@@ -326,7 +325,7 @@ mod tests {
     use super::*;
     use crate::acknowledgement::{Acknowledgement, Refusal, Verdict};
     use crate::claim::MARK;
-    use crate::file_name::{file_name, received_as};
+    use crate::file_name::{FILE_NAME, file_name, received_as};
     use crate::node::{NodeLocation, NodeStart};
     use crate::outgoing::Outgoing;
     use std::assert_matches;
