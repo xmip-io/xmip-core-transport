@@ -171,8 +171,8 @@ impl From<net::NetError> for TransportError {
 /// another kind, a value the mechanism cannot carry, a clear channel its
 /// standard forbids — or a far side that did not prove itself back: the
 /// same next time.
-impl From<authenticate::AuthenticateError> for TransportError {
-    fn from(error: authenticate::AuthenticateError) -> Self {
+impl From<identity::authenticate::AuthenticateError> for TransportError {
+    fn from(error: identity::authenticate::AuthenticateError) -> Self {
         Self::permanent(error.message)
     }
 }

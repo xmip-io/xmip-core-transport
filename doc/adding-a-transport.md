@@ -149,7 +149,7 @@ That is whichever the runtime chose by ADR-0019 clause 3 (amendments
 each going out where a linked presenter of its mechanism says it in one of
 those frames, each naming a value — the user a login is for, a key's user;
 or Xmip's own certificate. What goes on the wire is the presenter's, its
-mechanism module's (`authenticate::present::Presenter`), never the
+mechanism module's (`identity::authenticate::present::Presenter`), never the
 transport's: the transport keeps its framing and depends on the trait
 alone (ADR-0068). Present it through the capability, never by hand:
 `transport::presenting::logged_in` for a user and a password, `said_in`

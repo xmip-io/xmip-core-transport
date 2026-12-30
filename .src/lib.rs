@@ -265,18 +265,6 @@ pub use acknowledgement::{Acknowledgement, Refusal, Verdict};
 pub use arrival_identity::ArrivalIdentity;
 pub use arrivals::Arrivals;
 pub use arrived::Arrived;
-/// The inward side, as a technology's far end reaches it: a client stepped
-/// through its mechanism's admission to the gate's claim, the trait the
-/// authenticate capability's, each implementation its mechanism's module's.
-pub use authenticate::admit;
-/// The outward side of a mechanism, as a technology reaches it: where its
-/// protocol carries an identity, what it says there, and the channel it is
-/// said on — the trait is the authenticate capability's, each
-/// implementation its mechanism's module's (ADR-0068, amendment 2026-12-04).
-pub use authenticate::present::{Channel, Exchange, Form, Frame, Said, Step};
-/// What a password, and each copy a technology makes of one, is held in:
-/// wiped as it is dropped.
-pub use authenticate::zeroed::Zeroizing;
 pub use carrier::Carrier;
 pub use claim::{Artifact, Claimed, NoNativeClaim, ResourceClaim};
 pub use configured::{Configured, LEAVE_IN_PLACE, PERSISTENT, TLS, TLS_NAME};
@@ -285,6 +273,18 @@ pub use error::{Result, TransportError};
 #[cfg(feature = "tls")]
 pub use guard::Guard;
 pub use headers::Headers;
+/// The inward side, as a technology's far end reaches it: a client stepped
+/// through its mechanism's admission to the gate's claim, the trait the
+/// authenticate capability's, each implementation its mechanism's module's.
+pub use identity::authenticate::admit;
+/// The outward side of a mechanism, as a technology reaches it: where its
+/// protocol carries an identity, what it says there, and the channel it is
+/// said on — the trait is the authenticate capability's, each
+/// implementation its mechanism's module's (ADR-0068, amendment 2026-12-04).
+pub use identity::authenticate::present::{Channel, Exchange, Form, Frame, Said, Step};
+/// What a password, and each copy a technology makes of one, is held in:
+/// wiped as it is dropped.
+pub use identity::authenticate::zeroed::Zeroizing;
 pub use listening::{Accepting, Listening, Served, serving_until_taken};
 pub use login::{Login, login_line};
 pub use loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback, UNBLOCK_TIMEOUT};

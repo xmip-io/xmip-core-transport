@@ -9,8 +9,10 @@
 //! or `Bearer <secret>` in a form a test names so — and the secret as it
 //! is held where it names none.
 
-use authenticate::AuthenticateError;
-use authenticate::present::{Channel, Exchange, Form, Frame, Identity, Once, Presenter, Said};
+use identity::authenticate::AuthenticateError;
+use identity::authenticate::present::{
+    Channel, Exchange, Form, Frame, Identity, Once, Presenter, Said,
+};
 use xcore::{Assurance, IdentityClass, Layer, Mechanism};
 
 use crate::presenting::kind_in;
@@ -112,7 +114,10 @@ impl Presenter for StandIn {
         _channel: &Channel,
     ) -> Result<Box<dyn Exchange>, AuthenticateError> {
         if form != self.form() {
-            return Err(authenticate::present::unpresented(&self.mechanism(), form));
+            return Err(identity::authenticate::present::unpresented(
+                &self.mechanism(),
+                form,
+            ));
         }
         let secret = identity.held(kind_in(form.frame), "stand-in")?;
         let said = if form.name.is_empty() {

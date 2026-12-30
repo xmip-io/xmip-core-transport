@@ -9,7 +9,7 @@
 //! Outward, Xmip only presents an identity, and the far side does its own
 //! checking (the owner, 2026-12-04: *outwards we just have to present an
 //! identity. It is no joke.*). What a mechanism says is its module's
-//! (`authenticate::present::Presenter`), handed in by the build; a
+//! (`identity::authenticate::present::Presenter`), handed in by the build; a
 //! technology keeps its framing alone and asks the presenter for what goes
 //! inside it ([`Presented::said`], [`Presented::exchange`]), choosing among
 //! its forms by its protocol's rule where the far side names one
@@ -35,7 +35,7 @@
 
 use std::fmt;
 
-use authenticate::present::{Channel, Form, Frame, Presenters};
+use identity::authenticate::present::{Channel, Form, Frame, Presenters};
 use xcore::SecretKind;
 
 use crate::error::{Result, TransportError};

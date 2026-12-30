@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use authenticate::zeroed::Zeroizing;
+use identity::authenticate::zeroed::Zeroizing;
 
 /// A user and the password it logs in with. The password is never
 /// printed, `{:?}` showing the user alone, and is wiped from memory as the

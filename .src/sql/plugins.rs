@@ -24,7 +24,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use authenticate::admit::{Admit, Admitting, Answer, Opening};
+use identity::authenticate::admit::{Admit, Admitting, Answer, Opening};
 use mariadb::{Answering, Authentication, Checked, Checking, Logon, NoSecret, Verification};
 
 use crate::error::{Result, TransportError};

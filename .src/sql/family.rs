@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::sql::Dialect;
-use authenticate::admit::Admit;
+use identity::authenticate::admit::Admit;
 use mariadb::{Client, Expecting, Insert, Session};
 use tls::ClientSettings;
 use xcore::settings::{Read, Settings};

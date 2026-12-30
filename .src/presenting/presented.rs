@@ -5,7 +5,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use authenticate::present::{Channel, Exchange, Form, Frame, Identity, Presenter, Said, Step};
+use identity::authenticate::present::{
+    Channel, Exchange, Form, Frame, Identity, Presenter, Said, Step,
+};
 use xcore::{Mechanism, Secret, SecretKind};
 
 use super::kind_in;
