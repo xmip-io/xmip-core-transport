@@ -41,8 +41,8 @@ pub fn bind_tcp(bind: &str) -> Result<(TcpListener, String)> {
 /// port, where another holds it — so a node's start refused at phase 9
 /// says which (the owner, 2026-11-16, *Bind at open*).
 fn unbound(what: &str, bind: &str, error: &io::Error) -> TransportError {
-    let taken = match (error.kind(), bind.rsplit_once(':')) {
-        (ErrorKind::AddrInUse, Some((_, port))) => format!(": port {port} is taken"),
+    let taken = match (error.kind(), net::authority::parse(bind)) {
+        (ErrorKind::AddrInUse, Ok((_, Some(port)))) => format!(": port {port} is taken"),
         _ => String::new(),
     };
     classify(&format!("binding {what} at {bind}{taken}"), error)

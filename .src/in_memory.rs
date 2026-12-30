@@ -11,6 +11,14 @@
 //! until 2026-12-09.
 
 use std::collections::BTreeMap;
+use std::net::TcpListener;
+
+use net::Endpoint;
+
+use crate::error::Result;
+use crate::listening::{Served, serving_until_taken};
+use crate::loopback::FarEnd;
+use crate::{Taken, socket};
 
 /// At most this many objects are answered at a time by a far end in this
 /// process, as S3 and Google Cloud Storage answer them.
@@ -23,6 +31,49 @@ pub struct Objects {
     bytes: BTreeMap<String, Vec<u8>>,
     stamps: BTreeMap<String, u64>,
     writes: u64,
+}
+
+/// What a client did with the objects a far end holds, as each object
+/// store's `Session::serve_one` reports it. An Azure Blob container is its
+/// bucket, a blob its object. The three stores each wrote this until
+/// 2026-12-30.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// It listed `prefix` in `bucket`.
+    Listed { bucket: String, prefix: String },
+    /// It fetched this object.
+    Retrieved(String),
+    /// It stored an object; here is the Stream.
+    Stored(Taken),
+    /// It deleted this object.
+    Deleted(String),
+    /// It was answered with this error, in the service's own word.
+    Refused(String),
+}
+
+impl Event {
+    /// What it is to a far end that serves until one object is stored.
+    fn served(self) -> Served {
+        match self {
+            Self::Stored(taken) => Served::Taken(taken),
+            Self::Refused(why) => Served::Refused(why),
+            _ => Served::Next,
+        }
+    }
+}
+
+/// The far end of an object store's loopback at `endpoint`: one request a
+/// connection, served with `serve` until an object is stored.
+///
+/// # Errors
+/// Where `endpoint` is no URL, or nothing could be bound at it.
+pub fn storing(
+    endpoint: &str,
+    mut serve: impl FnMut(&TcpListener) -> Result<Event> + Send + 'static,
+) -> Result<Box<dyn FarEnd>> {
+    let bound = socket::bind_tcp(&Endpoint::parse(endpoint)?.address())?;
+    let serving = move |listener: &TcpListener| serve(listener).map(Event::served);
+    Ok(serving_until_taken(bound, serving))
 }
 
 /// One object a listing found: its name within its bucket, its bytes and

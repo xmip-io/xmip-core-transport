@@ -15,6 +15,8 @@
 
 use net::Target;
 
+use crate::error::{Result, protocol_error};
+
 /// The empty target: the destination the Location configured, on the
 /// server its address names. What a Send Location of a technology whose
 /// settings name its destination sends to (`Configured::own_target`).
@@ -34,6 +36,19 @@ pub fn named(target: &str) -> Option<&str> {
 #[must_use]
 pub fn under<'a>(schemes: &[&str], target: &'a str) -> Option<&'a str> {
     Target::under(schemes, target).and_then(|read| named(read.path()))
+}
+
+/// The peer the origin of an arrival names under one of `schemes`, `host:port`:
+/// whom a technology whose Stream arrives a piece at a time asks for the next.
+///
+/// # Errors
+/// Where `origin` is under none of them, or names no peer.
+pub fn peer_of(schemes: &[&str], origin: &str) -> Result<String> {
+    Target::under(schemes, origin)
+        .map(|named| named.authority())
+        .filter(|peer| !peer.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| protocol_error(format!("an origin naming no peer: {origin}")))
 }
 
 /// Where a send to `target` goes, as `(server, destination)`, on a

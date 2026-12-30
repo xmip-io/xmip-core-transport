@@ -54,6 +54,15 @@ impl Freed {
         })
     }
 
+    /// The one kept in `place`, made on the first wait.
+    pub(crate) fn kept(place: &OnceLock<Self>) -> Result<&Self> {
+        if let Some(freed) = place.get() {
+            return Ok(freed);
+        }
+        let made = Self::new()?;
+        Ok(place.get_or_init(|| made))
+    }
+
     /// The socket the wait watches.
     pub(crate) fn socket(&self) -> &UdpSocket {
         &self.socket

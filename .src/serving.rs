@@ -226,15 +226,6 @@ impl<C: Open> Serving<C> {
         std::mem::take(&mut *self.turned.locked())
     }
 
-    /// What a busy connection's answer tells, made on the first wait.
-    fn freed(&self) -> Result<&Freed> {
-        if let Some(freed) = self.freed.get() {
-            return Ok(freed);
-        }
-        let made = Freed::new()?;
-        Ok(self.freed.get_or_init(|| made))
-    }
-
     /// Where the listener is bound: `None` until it is.
     #[must_use]
     pub fn address(&self) -> Option<&str> {
@@ -286,7 +277,7 @@ impl<C: Open> Serving<C> {
         mut exchange: impl FnMut(&mut C) -> Result<Turn<T>>,
     ) -> Result<T> {
         let listener = self.listener.listener()?;
-        let freed = self.freed()?;
+        let freed = Freed::kept(&self.freed)?;
         let mut opened = |stream, peer| {
             let made = opened(stream, peer)?;
             if let Some(busy) = made.busy() {

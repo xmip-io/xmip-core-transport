@@ -167,7 +167,7 @@ impl Shaking {
         listener: &TcpListener,
         timeout: Option<Duration>,
     ) -> Result<(SocketAddr, Shaken)> {
-        let freed = self.freed()?;
+        let freed = Freed::kept(&self.freed)?;
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         loop {
             while let Some(one) = self.first() {
@@ -208,14 +208,6 @@ impl Shaking {
 
     fn first(&self) -> Option<Handshake> {
         self.shared.finished.locked().pop_front()
-    }
-
-    fn freed(&self) -> Result<&Freed> {
-        if let Some(freed) = self.freed.get() {
-            return Ok(freed);
-        }
-        let made = Freed::new()?;
-        Ok(self.freed.get_or_init(|| made))
     }
 }
 
