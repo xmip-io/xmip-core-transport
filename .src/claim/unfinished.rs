@@ -10,7 +10,7 @@
 //! never in between (ADR-0024 clause 5). Until 2026-12-05 an SFTP, FTP, SMB
 //! or NFS send wrote straight to its target name (open problems 276 and
 //! 297). A process that dies between the two leaves that file behind. The owner, 2026-10-19
-//! (`open-problems.md` problem 39; ADR-0024, amendment 2026-10-19): **the
+//! (`closed-problems.md` problem 39; ADR-0024, amendment 2026-10-19): **the
 //! name carries the node's identity, not the process's, and at its start
 //! the node removes its own leftovers while it recovers its claims. It
 //! removes no other node's file.**
