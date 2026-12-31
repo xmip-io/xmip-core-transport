@@ -66,7 +66,7 @@ impl From<[u8; 32]> for Record {
 /// [`Verdict`] after the whole receive cycle (runtime-model section 5).
 pub struct Arrived {
     /// Reserved locally during the atomic claim, never read from a Stream header.
-    pub reserved_message: Option<xcore::MessageId>,
+    pub reserved_message: Option<xcore::XmipMessageId>,
     // Supplied only by the receiving transport, never inferred from client headers.
     record: Option<Record>,
     position: Option<String>,

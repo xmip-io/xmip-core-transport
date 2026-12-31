@@ -58,7 +58,7 @@ pub struct Shared {
     kept: Mutex<BTreeMap<TypeId, BTreeMap<String, Thing>>>,
 }
 
-type Lookup = dyn Fn(xcore::MessageId) -> crate::Result<bool> + Send + Sync;
+type Lookup = dyn Fn(xcore::XmipMessageId) -> crate::Result<bool> + Send + Sync;
 
 /// The node's Ledger lookup, absent for standalone transports.
 #[derive(Clone, Default)]
@@ -83,7 +83,7 @@ impl Publications {
     ///
     /// # Errors
     /// Without a decision the claim must remain in place.
-    pub fn committed(&self, id: xcore::MessageId) -> crate::Result<bool> {
+    pub fn committed(&self, id: xcore::XmipMessageId) -> crate::Result<bool> {
         let lookup = self.0.as_ref().ok_or_else(|| {
             crate::TransportError::retryable("Ledger unavailable for file recovery")
         })?;
@@ -94,7 +94,7 @@ impl Publications {
 impl Shared {
     /// Share a publication lookup with the node's Locations.
     pub fn checking(
-        lookup: impl Fn(xcore::MessageId) -> crate::Result<bool> + Send + Sync + 'static,
+        lookup: impl Fn(xcore::XmipMessageId) -> crate::Result<bool> + Send + Sync + 'static,
     ) -> Self {
         Self {
             publications: Publications(Some(Arc::new(lookup))),

@@ -254,7 +254,7 @@ pub fn claim_of(name: &str) -> Option<Claim<'_>> {
 ///
 /// # Errors
 /// A damaged ID gives no authority to release the claim.
-pub fn claim_message(name: &str) -> Result<Option<xcore::MessageId>> {
+pub fn claim_message(name: &str) -> Result<Option<xcore::XmipMessageId>> {
     let Some((_, Some(raw))) = parts(name) else {
         return Ok(None);
     };
@@ -262,7 +262,7 @@ pub fn claim_message(name: &str) -> Result<Option<xcore::MessageId>> {
     if raw.len() != 32 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid());
     }
-    Ok(Some(xcore::MessageId::new(
+    Ok(Some(xcore::XmipMessageId::new(
         u128::from_str_radix(raw, 16).map_err(|_bad_id| invalid())?,
     )))
 }
