@@ -232,6 +232,19 @@ impl Arrived {
         }
     }
 
+    /// The same arrival, having observed when what it is was last written, in
+    /// nanoseconds since the Unix epoch, where its far end said.
+    #[must_use]
+    pub fn written_at(self, unix_nanos: Option<i128>) -> Self {
+        match unix_nanos {
+            Some(at) => self.observing(
+                context::property::FILE_MODIFIED,
+                codec::civil::rfc3339_nanos(at),
+            ),
+            None => self,
+        }
+    }
+
     /// The same arrival, having observed the row it is, by its name.
     #[must_use]
     pub fn row(self, name: impl Into<String>) -> Self {

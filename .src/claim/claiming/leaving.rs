@@ -45,6 +45,10 @@ impl<P: ClaimSite + ?Sized> ClaimSite for AsItLies<'_, P> {
         self.0.stamp(name)
     }
 
+    fn modified(&self, stamp: &Self::Stamp) -> Option<i128> {
+        self.0.modified(stamp)
+    }
+
     fn finished(&self, name: &str) -> Result<Option<bool>> {
         self.0.finished(name)
     }

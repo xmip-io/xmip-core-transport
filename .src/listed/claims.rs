@@ -49,7 +49,7 @@ use crate::error::{Result, TransportError};
 use crate::refused::Refused;
 
 use super::hold::Hold;
-use super::{AsListed, CHANGED, Object, Store};
+use super::{AsListed, CHANGED, Entry, Object, Store};
 
 /// One Location's claims over an object store. Cloned, it is the same
 /// memory: a transport and the acknowledgements it hands out share it.
@@ -129,29 +129,31 @@ impl Claims {
         freed.extend(returned.unwrap_or_default());
         let held: HashSet<&str> = objects
             .iter()
-            .map(|(name, _)| name.as_str())
+            .map(|entry| entry.name.as_str())
             .filter(|name| is_turn(name) && !freed.contains(*name))
             .collect();
-        let found: Vec<Object> = objects
+        let found: Vec<Entry> = objects
             .iter()
-            .filter(|(name, _)| {
+            .filter(|entry| {
+                let name = &entry.name;
                 !is_folder(name) && may_arrive(name) && !held.contains(turn_of(name).as_str())
             })
             .cloned()
             .collect();
-        let found =
-            self.inner
-                .refused
-                .sift(found, |(name, _)| name, |(_, stamp)| Some(stamp.clone()));
+        let found = self.inner.refused.sift(
+            found,
+            |entry| &entry.name,
+            |entry| Some(entry.stamp.clone()),
+        );
         // At most one arrival a name found, and never more than `most`.
         let mut won = Vec::with_capacity(found.len().min(most));
-        for (name, stamp) in found {
+        for entry in found {
             if won.len() >= most {
                 break;
             }
-            let claim = turn_of(&name);
-            match store.create(&claim, self.inner.claimant.claimed(&name).as_bytes()) {
-                Ok(Some(written)) => won.push(self.arrival(store, (name, stamp), (claim, written))),
+            let claim = turn_of(&entry.name);
+            match store.create(&claim, self.inner.claimant.claimed(&entry.name).as_bytes()) {
+                Ok(Some(written)) => won.push(self.arrival(store, entry, (claim, written))),
                 Ok(None) => {}
                 Err(failed) if won.is_empty() => return Err(failed),
                 Err(_) => break,
@@ -163,7 +165,9 @@ impl Claims {
     /// `object`, won at `store` by `claim`, as an arrival, observed under
     /// the name it lies under in its folder: the name a send writes it by
     /// ([`crate::file_name`]).
-    fn arrival(&self, store: &Arc<dyn Store>, object: Object, claim: Object) -> Arrived {
+    fn arrival(&self, store: &Arc<dyn Store>, entry: Entry, claim: Object) -> Arrived {
+        let modified = entry.modified;
+        let object: Object = (entry.name, entry.stamp);
         let origin = store.origin(&object.0);
         let (fetching, (named, as_listed)) = (Arc::clone(store), object.clone());
         let body = fetched(move || match fetching.get(&named, &as_listed)? {
@@ -180,7 +184,8 @@ impl Claims {
             self.inner.refused.remembering(name, stamp, told),
         )
         .detected()
-        .named(file);
+        .named(file)
+        .written_at(modified);
         if let Some(version) = generation {
             arrival.with_record(&["object", &origin, &version])
         } else {
@@ -237,10 +242,14 @@ impl Claims {
     ///
     /// # Errors
     /// Where the store could not be asked.
-    fn recover(&self, store: &dyn Store, objects: &[Object]) -> Result<HashSet<String>> {
+    fn recover(&self, store: &dyn Store, objects: &[Entry]) -> Result<HashSet<String>> {
         let me = &self.inner.claimant;
         let mut returned = HashSet::new();
-        for (claim, stamp) in objects.iter().filter(|(name, _)| is_turn(name)) {
+        let claims = objects.iter().filter(|entry| is_turn(&entry.name));
+        for Entry {
+            name: claim, stamp, ..
+        } in claims
+        {
             let AsListed::Held(held) = store.get(claim, stamp)? else {
                 continue;
             };
@@ -273,7 +282,7 @@ impl Claims {
         }
         let claim = turn_of(name);
         let listed = store.list()?;
-        let lying = |wanted: &str| listed.iter().any(|(listed, _)| listed == wanted);
+        let lying = |wanted: &str| listed.iter().any(|entry| entry.name == wanted);
         Ok(lying(name) && !lying(&claim))
     }
 
@@ -414,6 +423,12 @@ mod tests {
         let mut arrived = receive(&store, &node(0)).expect("listed");
         assert_eq!(names(&arrived), ["memory://inbox/in/old/a b.edi"]);
         let taken = arrived.remove(0).taken().expect("taken");
+        let written = taken.observation(context::property::FILE_MODIFIED);
+        assert_eq!(
+            written,
+            Some("1970-01-01T00:00:02.000000000Z"),
+            "the second"
+        );
         let received = received_as(taken.observation(FILE_NAME));
         let sent = Outgoing::held(b"one")
             .carrying(&received)
@@ -586,10 +601,10 @@ mod tests {
 
     /// A store whose listing was made earlier: what a node sees that
     /// listed while another claimed.
-    struct Before(Memory, Vec<Object>);
+    struct Before(Memory, Vec<Entry>);
 
     impl Store for Before {
-        fn list(&self) -> Result<Vec<Object>> {
+        fn list(&self) -> Result<Vec<Entry>> {
             Ok(self.1.clone())
         }
         fn get(&self, name: &str, stamp: &str) -> Result<AsListed<Vec<u8>>> {

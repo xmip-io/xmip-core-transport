@@ -7,7 +7,7 @@
 
 use crate::error::Result;
 
-use super::{AsListed, Object, Store};
+use super::{AsListed, Entry, Store};
 
 /// A client of an object store, which reaches every bucket of it — an S3 or
 /// a Google Cloud Storage bucket, an Azure Blob container — the one it asks
@@ -18,7 +18,7 @@ pub trait Buckets: Send + Sync {
     ///
     /// # Errors
     /// Where the store refused or could not be reached.
-    fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Object>>;
+    fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Entry>>;
 
     /// The object `name` in `bucket` while it bears `stamp`, as
     /// [`Store::get`].
@@ -76,7 +76,7 @@ impl<C> Bucket<C> {
 }
 
 impl<C: Buckets> Store for Bucket<C> {
-    fn list(&self) -> Result<Vec<Object>> {
+    fn list(&self) -> Result<Vec<Entry>> {
         self.client.list(&self.named, &self.prefix)
     }
 
@@ -121,9 +121,9 @@ mod tests {
     }
 
     impl Buckets for Told {
-        fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Object>> {
+        fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<Entry>> {
             let said = self.said(format!("list {bucket} {prefix}"));
-            Ok(vec![(said, String::new())])
+            Ok(vec![Entry::new(said, String::new(), None)])
         }
 
         fn get(&self, bucket: &str, name: &str, stamp: &str) -> Result<AsListed<Vec<u8>>> {
@@ -153,7 +153,7 @@ mod tests {
     fn a_bucket_asks_its_client_in_its_own_name_and_lists_under_its_prefix() {
         let bucket = Bucket::new(Told::default(), "orders".to_string(), "in/".to_string());
         let store: &dyn Store = &bucket;
-        assert_eq!(store.list().expect("listed")[0].0, "list orders in/");
+        assert_eq!(store.list().expect("listed")[0].name, "list orders in/");
         assert_matches!(
             store.get("in/a.edi", "e1"),
             Ok(AsListed::Held(got)) if got == b"get orders in/a.edi e1"

@@ -182,6 +182,11 @@ impl ClaimSite for Memory {
             .collect())
     }
 
+    /// The write of that number, a second each.
+    fn modified(&self, stamp: &u64) -> Option<i128> {
+        Some(i128::from(*stamp).saturating_mul(codec::civil::NANOS_A_SECOND))
+    }
+
     fn stamps_listed(&self) -> bool {
         !self.held().names_only
     }

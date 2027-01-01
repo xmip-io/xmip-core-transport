@@ -14,7 +14,7 @@ use xcore::lock::Locked;
 
 use crate::error::{Result, TransportError};
 
-use super::{AsListed, Object, Store};
+use super::{AsListed, Entry, Store};
 
 /// The store. Cloned, the same objects.
 #[derive(Clone, Default)]
@@ -96,12 +96,19 @@ impl Memory {
 }
 
 impl Store for Memory {
-    fn list(&self) -> Result<Vec<Object>> {
+    fn list(&self) -> Result<Vec<Entry>> {
         let held = self.ask("list", "")?;
         Ok(held
             .objects
             .iter()
-            .map(|(name, (_, stamp))| (name.clone(), stamp.clone()))
+            .map(|(name, (_, stamp))| Entry {
+                name: name.clone(),
+                stamp: stamp.clone(),
+                modified: stamp
+                    .parse()
+                    .ok()
+                    .map(|write: i128| write * codec::civil::NANOS_A_SECOND),
+            })
             .collect())
     }
 

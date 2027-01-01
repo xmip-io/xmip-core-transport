@@ -103,11 +103,13 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
             let still = || site.stamp(&name).map(|now| now.as_ref() == stamp);
             match self.inner.claimant.claim(site, &name, still) {
                 Ok(Some(claimed)) => {
+                    let modified = stamp.and_then(|stamp| site.modified(stamp));
                     listing.found.remove(&name);
                     self.unheard(&name, heard);
                     taking.taken.push(Taken {
                         dropped: name,
                         claimed,
+                        modified,
                     });
                 }
                 Ok(None) => {

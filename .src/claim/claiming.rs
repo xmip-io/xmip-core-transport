@@ -76,6 +76,9 @@ mod undecided;
 pub struct Taken {
     pub dropped: String,
     pub claimed: String,
+    /// When it was last written, in nanoseconds since the Unix epoch, where
+    /// the far end says ([`ClaimSite::modified`]).
+    pub modified: Option<i128>,
 }
 
 /// A claimed artifact that could not go back under its dropped name yet.
@@ -347,6 +350,7 @@ impl<S: Clone + Eq + Send + 'static> Claiming<S> {
                     taken.push(Taken {
                         dropped: name,
                         claimed,
+                        modified: stamp.as_ref().and_then(|stamp| site.modified(stamp)),
                     });
                 }
                 Ok(None) => {

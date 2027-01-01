@@ -71,9 +71,42 @@ pub use claims::Claims;
 /// generation.
 pub type Object = (String, String);
 
+/// An object as a listing gives it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    /// What changes whenever it is written again ([`Object`]).
+    pub stamp: String,
+    /// When it was last written, in nanoseconds since the Unix epoch, where the
+    /// store says.
+    pub modified: Option<i128>,
+}
+
+impl Entry {
+    /// `name` lying as `stamp`, last written when `written` says, as RFC 3339
+    /// or an HTTP date; nothing where it is neither.
+    #[must_use]
+    pub fn new(name: String, stamp: String, written: Option<&str>) -> Self {
+        Self {
+            name,
+            stamp,
+            modified: written
+                .and_then(|text| codec::civil::read_rfc3339(text).or_else(|| http_date(text))),
+        }
+    }
+}
+
+/// The moment an HTTP date names (RFC 9110 section 5.6.7), in nanoseconds
+/// since the Unix epoch.
+#[must_use]
+pub fn http_date(text: &str) -> Option<i128> {
+    let seconds = net::http::date::read_rfc1123(text.trim())?;
+    Some(i128::from(seconds).saturating_mul(codec::civil::NANOS_A_SECOND))
+}
+
 /// One answer of a listing: the objects it names and, where it is not the
 /// last, the token the next is asked by.
-pub type Page = (Vec<Object>, Option<String>);
+pub type Page = (Vec<Entry>, Option<String>);
 
 /// Every object of a listing followed to its end: `page` asked first by no
 /// token, then by the token each answer gives, until one gives none, or an
@@ -83,7 +116,7 @@ pub type Page = (Vec<Object>, Option<String>);
 /// # Errors
 /// Where a page could not be had, or gives the token it was asked by, which
 /// would list it for ever: a listing in part is never handed on as a whole.
-pub fn followed(mut page: impl FnMut(Option<&str>) -> Result<Page>) -> Result<Vec<Object>> {
+pub fn followed(mut page: impl FnMut(Option<&str>) -> Result<Page>) -> Result<Vec<Entry>> {
     let (mut objects, mut next) = page(None)?;
     while let Some(token) = next.filter(|token| !token.is_empty()) {
         let (more, after) = page(Some(&token))?;
@@ -135,7 +168,7 @@ pub trait Store: Send + Sync {
     ///
     /// # Errors
     /// Where the store refused or could not be reached.
-    fn list(&self) -> Result<Vec<Object>>;
+    fn list(&self) -> Result<Vec<Entry>>;
 
     /// The object `name` while it bears `stamp`: [`AsListed::Changed`]
     /// where it was written again or deleted since.
@@ -179,6 +212,8 @@ pub struct Listing {
     pub entry: &'static str,
     pub name: &'static str,
     pub stamp: &'static str,
+    /// The element that says when it was last written.
+    pub modified: &'static str,
     /// The element that says what an entry is, and what it says of a folder;
     /// `None` where the service lists no folder as an object.
     pub folder: Option<(&'static str, &'static str)>,
@@ -200,7 +235,7 @@ impl Listing {
     /// # Errors
     /// Where an entry names no name or no stamp, a text holds an entity XML
     /// does not define, or the listing is broken or cut short.
-    pub fn objects(&self, xml: &str) -> Result<Vec<Object>> {
+    pub fn objects(&self, xml: &str) -> Result<Vec<Entry>> {
         codec::xml::elements(xml, self.entry)
             .map(|entry| {
                 let entry = entry?;
@@ -214,7 +249,12 @@ impl Listing {
                         protocol_error(format!("a listed {} without its {name}", self.entry))
                     })
                 };
-                Ok(Some((named(self.name)?, named(self.stamp)?)))
+                let written = codec::xml::text(entry.content(), self.modified)?;
+                Ok(Some(Entry::new(
+                    named(self.name)?,
+                    named(self.stamp)?,
+                    written.as_deref(),
+                )))
             })
             .filter_map(Result::transpose)
             .collect()
@@ -239,16 +279,22 @@ mod tests {
             entry: "Blob",
             name: "Name",
             stamp: "Etag",
+            modified: "Last-Modified",
             folder: Some(("ResourceType", "directory")),
             next: "NextMarker",
         };
         let xml = "<Blobs><Blob><Name>in/a&amp;b</Name><Properties><Etag>0x1</Etag>\
+                   <Last-Modified>Sun, 06 Nov 1994 08:49:37 GMT</Last-Modified>\
                    </Properties></Blob><Blob><Name>b.edi</Name><Etag>0x2</Etag></Blob></Blobs>";
         assert_eq!(
             LISTING.objects(xml).expect("read"),
             [
-                ("in/a&b".to_string(), "0x1".to_string()),
-                ("b.edi".to_string(), "0x2".to_string())
+                Entry {
+                    name: "in/a&b".to_string(),
+                    stamp: "0x1".to_string(),
+                    modified: Some(784_111_777_000_000_000),
+                },
+                Entry::new("b.edi".to_string(), "0x2".to_string(), None)
             ]
         );
         let short = LISTING
@@ -265,13 +311,16 @@ mod tests {
                         </ResourceType></Properties></Blob></Blobs>\
                         <NextMarker>m&amp;1</NextMarker>";
         let (objects, next) = LISTING.page(foldered).expect("read");
-        assert_eq!(objects, [("old/a".to_string(), "0x2".to_string())]);
+        assert_eq!(
+            objects,
+            [Entry::new("old/a".to_string(), "0x2".to_string(), None)]
+        );
         assert_eq!(next.as_deref(), Some("m&1"));
     }
 
     #[test]
     fn a_listing_is_followed_past_an_empty_page_and_a_token_given_back_is_refused() {
-        let object = |name: &str| (name.to_string(), "1".to_string());
+        let object = |name: &str| Entry::new(name.to_string(), "1".to_string(), None);
         let mut asked = Vec::new();
         let listed = followed(|token| {
             asked.push(token.map(str::to_string));

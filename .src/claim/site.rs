@@ -102,6 +102,11 @@ pub trait ClaimSite {
     /// Where the far end could not be asked.
     fn stamp(&self, name: &str) -> Result<Option<Self::Stamp>>;
 
+    /// When what `stamp` is of was last written, in nanoseconds since the
+    /// Unix epoch, where the far end says: what the Xmip Stream made of it
+    /// keeps (`context::property::FILE_MODIFIED`).
+    fn modified(&self, stamp: &Self::Stamp) -> Option<i128>;
+
     /// Whether a writer still holds `name` open, where the far end can
     /// tell: `Some(false)` while one writes it, `Some(true)` once none
     /// does — finished, without waiting for a second listing — and `None`
